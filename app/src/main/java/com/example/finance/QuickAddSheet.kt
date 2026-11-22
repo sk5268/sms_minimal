@@ -77,7 +77,15 @@ fun QuickAddSheet(
     defaultMethodId: Long?,
     onSave: suspend (ExpenseDraft) -> Unit,
     onDelete: (() -> Unit)?,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /** Visible SMS hints for a day (already filtered). */
+    hintsFor: (String) -> List<SmsHints.Hint> = { emptyList() },
+    /** Open days from the last week, oldest first, for the catch-up row. */
+    openDays: List<String> = emptyList(),
+    onDayShown: (String) -> Unit = {},
+    onDismissHint: (String) -> Unit = {},
+    onCloseDay: ((String) -> Unit)? = null,
+    methodForSender: (String) -> Long? = { null }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isEdit = existing != null
@@ -96,7 +104,25 @@ fun QuickAddSheet(
     var error by remember { mutableStateOf<String?>(null) }
     var savedCount by remember { mutableStateOf(0) }
     var saving by remember { mutableStateOf(false) }
+    var hintKey by remember { mutableStateOf<String?>(null) }
+    var hintSender by remember { mutableStateOf<String?>(null) }
     var pendingSave by remember { mutableStateOf<Pair<ExpenseDraft, Boolean>?>(null) }
+
+    LaunchedEffect(day) { if (!isEdit) onDayShown(day) }
+    val hints = if (isEdit) emptyList() else hintsFor(day)
+
+    fun moveTo(newDay: String) {
+        if (newDay == day) return
+        day = newDay; hintKey = null; hintSender = null
+    }
+
+    fun useHint(h: SmsHints.Hint) {
+        amount = paiseToInput(h.amountPaise)
+        hintKey = h.key; hintSender = h.sender
+        methodForSender(h.sender)?.takeIf { id -> setup.methods.any { it.id == id } }?.let { methodId = it }
+        if (note.isBlank()) h.payee?.let { note = it }
+        error = null
+    }
 
     val amountFocus = remember { FocusRequester() }
     LaunchedEffect(savedCount) { runCatching { amountFocus.requestFocus() } }
@@ -116,7 +142,7 @@ fun QuickAddSheet(
     fun draft() = ExpenseDraft(
         id = existing?.id, amountText = amount, spentOn = day, methodId = methodId, forId = forId,
         categoryId = categoryId, vehicleId = if (usesVehicle) vehicleId else null,
-        tripKmText = if (isFuel) tripKm else "", note = note
+        tripKmText = if (isFuel) tripKm else "", note = note, hintKey = hintKey, hintSender = hintSender
     )
 
     fun submit(addAnother: Boolean) {
@@ -133,6 +159,7 @@ fun QuickAddSheet(
         pendingSave = null
         if (addAnother) {
             amount = ""; note = ""; tripKm = ""; vehicleId = null; categoryId = null; forId = null
+            hintKey = null; hintSender = null
             savedCount++
         } else {
             onDismiss()
@@ -160,9 +187,31 @@ fun QuickAddSheet(
 
             // Day: ‹ Today ›, never into the future.
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Arrow("‹") { day = FinanceDates.shift(day, -1) }
+                Arrow("‹") { moveTo(FinanceDates.shift(day, -1)) }
                 FinBody(FinanceDates.label(day, today), modifier = Modifier.weight(1f))
-                if (day < today) Arrow("›") { day = FinanceDates.shift(day, 1) }
+                if (day < today) Arrow("›") { moveTo(FinanceDates.shift(day, 1)) }
+            }
+
+            // Catch-up: other open days from the last week, oldest first.
+            val otherOpen = if (isEdit) emptyList() else openDays.filter { it != day }
+            if (otherOpen.isNotEmpty()) {
+                Section("Still open") {
+                    ChipRow(otherOpen, { false }, { d ->
+                        val n = hintsFor(d).size
+                        FinanceDates.label(d, today) + if (n > 0) " · $n" else ""
+                    }) { moveTo(it) }
+                }
+            }
+
+            if (hints.isNotEmpty()) {
+                Section("Bank messages · tap to fill") {
+                    hints.forEach { h ->
+                        HintRow(h, selected = h.key == hintKey, onUse = { useHint(h) }, onDismiss = {
+                            if (hintKey == h.key) { hintKey = null; hintSender = null }
+                            onDismissHint(h.key)
+                        })
+                    }
+                }
             }
 
             OutlinedTextField(
@@ -229,8 +278,46 @@ fun QuickAddSheet(
                 }
                 SheetButton(if (saving) "Saving…" else "Save", AccentBlue, filled = true, modifier = Modifier.weight(1f)) { submit(addAnother = false) }
             }
+            if (!isEdit && onCloseDay != null) {
+                Text(
+                    if (day == today) "Done for today" else "Done for ${FinanceDates.label(day, today)}",
+                    color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        onCloseDay(day)
+                        val next = openDays.firstOrNull { it != day }
+                        if (next != null) moveTo(next) else onDismiss()
+                    }.padding(vertical = 10.dp)
+                )
+            }
             Spacer(Modifier.height(8.dp))
         }
+    }
+}
+
+@Composable
+private fun HintRow(h: SmsHints.Hint, selected: Boolean, onUse: () -> Unit, onDismiss: () -> Unit) {
+    val time = remember(h.receivedAt) {
+        java.time.Instant.ofEpochMilli(h.receivedAt).atZone(java.time.ZoneId.systemDefault()).toLocalTime()
+            .format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US))
+    }
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, if (selected) AccentBlue else TextSecondary.copy(alpha = 0.3f), shape)
+            .clickable(onClick = onUse)
+            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp)
+    ) {
+        Column(Modifier.weight(1f)) {
+            FinBody(formatRupees(h.amountPaise))
+            FinHint(listOfNotNull(h.sender, time, h.payee).joinToString(" · "))
+        }
+        Text(
+            "✕", color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 16.sp,
+            modifier = Modifier.clickable(onClick = onDismiss).padding(horizontal = 14.dp, vertical = 6.dp)
+        )
     }
 }
 

@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -101,6 +102,11 @@ fun FinanceScreen() {
     val vehicles by repo.observeVehicles().collectAsState(initial = emptyList())
     val setup = FinanceSetup.of(people, forOptions, categories, methods, vehicles)
 
+    val dayStatus by repo.observeDayStatus().collectAsState(initial = emptyList())
+    val dismissed by repo.observeDismissedHints().collectAsState(initial = emptyList())
+    val rawHints = remember { mutableStateMapOf<String, List<SmsHints.Hint>>() }
+    var openDays by remember { mutableStateOf<List<String>>(emptyList()) }
+
     var sheet by remember { mutableStateOf<SheetState?>(null) }
     var showSetup by remember { mutableStateOf(false) }
     var showReset by remember { mutableStateOf(false) }
@@ -120,6 +126,19 @@ fun FinanceScreen() {
             if (result == SnackbarResult.ActionPerformed) repo.restoreExpense(expense.id)
         }
     }
+
+    // Recompute open days whenever the ledger or day status changes while the sheet is up.
+    LaunchedEffect(sheet != null, expenses, dayStatus) {
+        if (sheet != null) {
+            openDays = repo.openDays(FinanceDates.today(), DailyNudge.firstDay(context))
+            openDays.filter { it !in rawHints }.takeIf { it.isNotEmpty() }?.let { rawHints.putAll(repo.rawHints(it)) }
+        } else {
+            rawHints.clear()
+        }
+    }
+    val dismissedSet = dismissed.toSet()
+    val expensesByDay = expenses.groupBy { it.spentOn }
+    fun hintsFor(day: String) = SmsHints.visible(rawHints[day].orEmpty(), expensesByDay[day].orEmpty(), dismissedSet)
 
     val categoryById = categories.associateBy { it.id }
     val forById = forOptions.associateBy { it.id }
@@ -213,7 +232,18 @@ fun FinanceScreen() {
             defaultMethodId = repo.lastMethodId,
             onSave = { repo.saveExpense(it) },
             onDelete = existing?.let { e -> { sheet = null; delete(e) } },
-            onDismiss = { sheet = null }
+            onDismiss = { sheet = null },
+            hintsFor = ::hintsFor,
+            openDays = openDays,
+            onDayShown = { d -> if (d !in rawHints) scope.launch { rawHints.putAll(repo.rawHints(listOf(d))) } },
+            onDismissHint = { k -> scope.launch { repo.dismissHint(k) } },
+            onCloseDay = { d ->
+                scope.launch {
+                    repo.closeDay(d)
+                    if (d == FinanceDates.today()) DailyNudge.cancelNotification(context)
+                }
+            },
+            methodForSender = repo::methodForSender
         )
     }
 

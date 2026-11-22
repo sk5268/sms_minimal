@@ -16,6 +16,10 @@ object FinanceDates {
     fun startOfDay(day: String, zone: ZoneId = ZoneId.systemDefault()): Long =
         LocalDate.parse(day).atStartOfDay(zone).toInstant().toEpochMilli()
 
+    /** The local day a timestamp falls on. */
+    fun dayOf(millis: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+        java.time.Instant.ofEpochMilli(millis).atZone(zone).toLocalDate().toString()
+
     /** "Today", "Yesterday", or "Mon, 17 Nov". */
     fun label(day: String, today: String = today()): String = when (day) {
         today -> "Today"

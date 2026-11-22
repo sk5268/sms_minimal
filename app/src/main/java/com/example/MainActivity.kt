@@ -420,6 +420,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         applyNotificationIntent(intent)
+        com.example.finance.DailyNudge.schedule(this)
 
         setContent {
             MyApplicationTheme {
@@ -455,7 +456,9 @@ class MainActivity : ComponentActivity() {
     private fun applyNotificationIntent(intent: Intent?) {
         if (intent == null) return
         if (intent.action == ACTION_LOG_PAYMENT) {
-            com.example.finance.FinanceLaunch.requestQuickAdd()
+            val day = intent.getStringExtra(com.example.finance.DailyNudge.EXTRA_DAY)
+            if (day != null) com.example.finance.FinanceLaunch.requestQuickAdd(day) else com.example.finance.FinanceLaunch.requestQuickAdd()
+            intent.removeExtra(com.example.finance.DailyNudge.EXTRA_DAY)
             return
         }
         var sender: String? = intent.getStringExtra(SmsReceiver.EXTRA_SENDER_NUMBER)

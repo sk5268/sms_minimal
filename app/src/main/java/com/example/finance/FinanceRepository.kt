@@ -60,7 +60,9 @@ data class ExpenseDraft(
     val vehicleId: Long? = null,
     val tripKmText: String = "",
     val note: String = "",
-    val hintKey: String? = null
+    val hintKey: String? = null,
+    /** Sender of the hint this came from; remembered so the next hint from it preselects the method. */
+    val hintSender: String? = null
 ) {
     /** Returns an error message for the first problem, or null when the draft can be saved. */
     fun validate(): String? = when {
@@ -139,8 +141,42 @@ class FinanceRepository private constructor(private val context: Context) {
         )
         dao.upsertExpense(expense)
         lastMethodId = expense.methodId
+        draft.hintSender?.let { prefs.edit().putLong("hint_method_$it", expense.methodId).apply() }
         FinanceCloudSync.push(context, expense.id)
         expense.id
+    }
+
+    /** The method last used for a hint from this sender, if any. */
+    fun methodForSender(sender: String): Long? = prefs.getLong("hint_method_$sender", -1L).takeIf { it > 0 }
+
+    // --- Days and hints (plan §6, §7) ---------------------------------------------------------
+
+    fun observeDayStatus(): Flow<List<DayStatusEntity>> = dao.observeDayStatus()
+    fun observeDismissedHints(): Flow<List<String>> = dao.observeDismissedHints()
+
+    suspend fun closeDay(day: String, state: String = DayState.CLOSED_DONE) = io { dao.setDayStatus(DayStatusEntity(day, state)) }
+    suspend fun reopenDay(day: String) = io { dao.reopenDay(day) }
+    suspend fun dismissHint(key: String) = io { dao.dismissHint(HintDismissalEntity(key)) }
+
+    suspend fun openDays(today: String, firstDay: String): List<String> = io {
+        val from = FinanceDates.shift(today, -(DayPlanner.CATCH_UP_DAYS - 1).toLong())
+        DayPlanner.openDays(
+            today,
+            closed = dao.getDayStatus().map { it.date }.toSet(),
+            daysWithEntries = dao.expensesSince(from).map { it.spentOn }.toSet(),
+            firstDay = firstDay
+        )
+    }
+
+    /** Raw SMS hints per day (not yet filtered against expenses or dismissals). */
+    suspend fun rawHints(days: List<String>): Map<String, List<SmsHints.Hint>> = io { SmsHints.forDays(context, days) }
+
+    suspend fun visibleHints(days: List<String>): Map<String, List<SmsHints.Hint>> = io {
+        if (days.isEmpty()) return@io emptyMap()
+        val raw = SmsHints.forDays(context, days)
+        val expenses = dao.expensesSince(days.min()).groupBy { it.spentOn }
+        val dismissed = dao.getDismissedHints().toSet()
+        raw.mapValues { (day, hints) -> SmsHints.visible(hints, expenses[day].orEmpty(), dismissed) }
     }
 
     suspend fun deleteExpense(id: String) = withContext(Dispatchers.IO) {

@@ -105,6 +105,21 @@ interface FinanceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun setDayStatus(status: DayStatusEntity)
 
+    @Query("SELECT * FROM day_status")
+    suspend fun getDayStatus(): List<DayStatusEntity>
+
+    @Query("DELETE FROM day_status WHERE date = :date")
+    suspend fun reopenDay(date: String)
+
+    @Query("SELECT * FROM expenses WHERE deletedAt IS NULL AND spentOn >= :from")
+    suspend fun expensesSince(from: String): List<ExpenseEntity>
+
+    @Query("SELECT hintKey FROM hint_dismissals")
+    fun observeDismissedHints(): Flow<List<String>>
+
+    @Query("SELECT hintKey FROM hint_dismissals")
+    suspend fun getDismissedHints(): List<String>
+
     @Query("SELECT * FROM statements ORDER BY cycleStart DESC")
     fun observeStatements(): Flow<List<StatementEntity>>
 

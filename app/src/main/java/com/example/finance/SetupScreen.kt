@@ -136,6 +136,7 @@ fun SetupScreen(
                     onAdd = { editing = Editing.Vehicle(null) }
                 )
             }
+            item { ReminderSection() }
             item { Spacer(Modifier.height(32.dp)) }
         }
 
@@ -313,4 +314,36 @@ private fun EditDialog(editing: Editing, repo: FinanceRepository, people: List<P
             }
         }
     )
+}
+
+/** Daily reminder toggle and time (plan §6). */
+@Composable
+private fun ReminderSection() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var enabled by remember { mutableStateOf(DailyNudge.isEnabled(context)) }
+    var minutes by remember { mutableStateOf(DailyNudge.minutesOfDay(context)) }
+    val timeLabel = java.time.LocalTime.of(minutes / 60, minutes % 60)
+        .format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US))
+    FinCard {
+        FinLabel("Daily reminder")
+        FinHint("One notification a day to log what you paid, with that day's bank messages as hints. Skipped if you already closed the day.")
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            FinBody(if (enabled) "On at $timeLabel" else "Off", modifier = Modifier.weight(1f))
+            if (enabled) {
+                Text(
+                    "Change time", color = AccentBlue, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+                    modifier = Modifier.clickable {
+                        android.app.TimePickerDialog(context, { _, h, m ->
+                            minutes = h * 60 + m
+                            DailyNudge.configure(context, enabled, minutes)
+                        }, minutes / 60, minutes % 60, false).show()
+                    }.padding(8.dp)
+                )
+            }
+            androidx.compose.material3.Switch(
+                checked = enabled,
+                onCheckedChange = { enabled = it; DailyNudge.configure(context, it, minutes) }
+            )
+        }
+    }
 }
