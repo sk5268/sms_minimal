@@ -142,6 +142,13 @@
               <span>ARCHIVES</span>
               <span id="archiveBadge" class="bg-neutral-800 text-xs font-bold text-neutral-400 px-2.5 py-0.5 rounded-full font-sans">0</span>
             </button>
+            <button
+              id="tabFinanceBtn"
+              class="px-5 py-2 rounded-xl text-xs font-bold tracking-wider text-neutral-400 hover:text-neutral-200 transition-all duration-150 flex items-center space-x-2.5"
+            >
+              <i data-lucide="wallet" class="w-4 h-4"></i>
+              <span>FINANCE</span>
+            </button>
           </div>
 
           <button id="refreshBtn" title="Refresh messages" class="p-2.5 bg-[#14161f] border border-neutral-800 rounded-xl text-neutral-400 hover:text-white transition">
@@ -150,7 +157,7 @@
         </div>
 
         <!-- Search Bar -->
-        <div class="relative w-full">
+        <div id="searchWrap" class="relative w-full">
           <input
             id="searchInput"
             type="text"
@@ -171,6 +178,33 @@
 
       <!-- Messages Feed (Inside active thread) -->
       <div id="messageHistoryList" class="hidden flex flex-col space-y-3.5 custom-scrollbar overflow-y-auto"></div>
+
+      <!-- Finance (read-only mirror of the phone's hand-logged expenses) -->
+      <div id="financeView" class="hidden flex flex-col space-y-4">
+        <div class="flex items-center justify-between p-3.5 bg-[#14161f] border border-neutral-800 rounded-2xl">
+          <button id="finPrev" class="px-3 py-1 text-indigo-400 font-mono-clean text-lg">&lsaquo;</button>
+          <div class="text-center">
+            <div id="finMonth" class="text-sm font-bold text-white"></div>
+            <div id="finTotal" class="text-xs text-neutral-400 font-mono-clean"></div>
+          </div>
+          <button id="finNext" class="px-3 py-1 text-indigo-400 font-mono-clean text-lg">&rsaquo;</button>
+        </div>
+        <div id="finReset" class="hidden p-3 text-xs text-neutral-400 bg-[#14161f] border border-neutral-800 rounded-2xl"></div>
+        <div class="grid sm:grid-cols-2 gap-4">
+          <div class="p-4 bg-[#14161f] border border-neutral-800 rounded-2xl">
+            <div class="text-xs text-neutral-400 font-semibold mb-3">BORNE BY</div>
+            <div id="finPeople" class="space-y-2.5"></div>
+          </div>
+          <div class="p-4 bg-[#14161f] border border-neutral-800 rounded-2xl">
+            <div class="text-xs text-neutral-400 font-semibold mb-3">WHERE IT WENT</div>
+            <div id="finCategories" class="space-y-2.5"></div>
+          </div>
+        </div>
+        <div class="p-4 bg-[#14161f] border border-neutral-800 rounded-2xl">
+          <div class="text-xs text-neutral-400 font-semibold mb-3">ENTRIES</div>
+          <div id="finEntries" class="space-y-1"></div>
+        </div>
+      </div>
     </div>
   </main>
 
@@ -244,6 +278,9 @@
     const tabArchiveBtn = document.getElementById("tabArchiveBtn");
     const inboxBadge = document.getElementById("inboxBadge");
     const archiveBadge = document.getElementById("archiveBadge");
+    const tabFinanceBtn = document.getElementById("tabFinanceBtn");
+    const financeView = document.getElementById("financeView");
+    const searchWrap = document.getElementById("searchWrap");
 
     let allMessages = [];
     let currentTab = "INBOX"; // "INBOX" or "ARCHIVE"
@@ -282,6 +319,132 @@
       renderThreads();
     });
 
+    tabFinanceBtn.addEventListener("click", () => {
+      currentTab = "FINANCE";
+      activeThreadKey = null;
+      threadHeader.classList.add("hidden");
+      updateTabUI();
+      renderFinance();
+    });
+
+    // --- Finance: mirrors `expenses` (schema 2, names denormalised by the phone) ---
+    let allExpenses = [];
+    let financeResetAt = null;
+    let unsubscribeExpenses = null;
+    let unsubscribeFinanceMeta = null;
+    const today = new Date();
+    let finMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
+
+    function rupees(paise) {
+      const sign = paise < 0 ? "-" : "";
+      const abs = Math.abs(paise);
+      const whole = Math.floor(abs / 100).toLocaleString("en-IN");
+      const frac = abs % 100;
+      return `${sign}₹${whole}${frac ? "." + String(frac).padStart(2, "0") : ""}`;
+    }
+
+    function shiftMonth(ym, delta) {
+      const [y, m] = ym.split("-").map(Number);
+      const d = new Date(y, m - 1 + delta, 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    }
+
+    function sumBy(list, keyFn) {
+      const out = new Map();
+      for (const e of list) {
+        const k = keyFn(e);
+        out.set(k, (out.get(k) || 0) + (e.amountPaise || 0));
+      }
+      return [...out.entries()].sort((a, b) => b[1] - a[1]);
+    }
+
+    function bar(label, paise, max, sub) {
+      const pct = max > 0 ? Math.max(2, Math.round((paise / max) * 100)) : 0;
+      return `
+        <div>
+          <div class="flex justify-between text-sm"><span class="text-neutral-200">${escapeHtml(label)}</span><span class="font-mono-clean text-neutral-100">${rupees(paise)}</span></div>
+          ${sub ? `<div class="text-xs text-neutral-500 font-mono-clean">${escapeHtml(sub)}</div>` : ""}
+          <div class="h-1.5 mt-1 bg-neutral-800 rounded"><div class="h-1.5 bg-indigo-500 rounded" style="width:${pct}%"></div></div>
+        </div>`;
+    }
+
+    function renderFinance() {
+      if (currentTab !== "FINANCE") return;
+      const nowYm = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
+      document.getElementById("finNext").style.visibility = finMonth < nowYm ? "visible" : "hidden";
+      const [y, m] = finMonth.split("-").map(Number);
+      document.getElementById("finMonth").textContent = new Date(y, m - 1, 1).toLocaleString("en-US", { month: "long", year: "numeric" });
+
+      const live = allExpenses.filter((e) => !e.deletedAt && typeof e.spentOn === "string");
+      const month = live.filter((e) => e.spentOn.startsWith(finMonth));
+      const total = month.reduce((s, e) => s + (e.amountPaise || 0), 0);
+      document.getElementById("finTotal").textContent = `${rupees(total)} · ${month.length} payment${month.length === 1 ? "" : "s"}`;
+
+      const resetEl = document.getElementById("finReset");
+      resetEl.classList.toggle("hidden", !financeResetAt);
+      if (financeResetAt) resetEl.textContent = `Ledger was reset on ${new Date(financeResetAt).toLocaleString("en-IN")}. Nothing before that is kept.`;
+
+      const people = sumBy(month, (e) => e.bearer || "Unknown");
+      const pMax = people.length ? people[0][1] : 0;
+      document.getElementById("finPeople").innerHTML = people.length
+        ? people.map(([name, paise]) => {
+            const mine = month.filter((e) => (e.bearer || "Unknown") === name);
+            const credit = mine.filter((e) => e.methodType === "CREDIT").reduce((s, e) => s + e.amountPaise, 0);
+            return bar(name, paise, pMax, `credit ${rupees(credit)} · debit ${rupees(paise - credit)}`);
+          }).join("")
+        : `<div class="text-xs text-neutral-500">Nothing this month.</div>`;
+
+      const cats = sumBy(month, (e) => e.category || "Uncategorised");
+      const cMax = cats.length ? cats[0][1] : 0;
+      document.getElementById("finCategories").innerHTML = cats.length
+        ? cats.map(([name, paise]) => bar(name, paise, cMax)).join("")
+        : `<div class="text-xs text-neutral-500">Nothing this month.</div>`;
+
+      const byDay = new Map();
+      for (const e of [...month].sort((a, b) => (b.spentOn.localeCompare(a.spentOn)) || ((b.createdAt || 0) - (a.createdAt || 0)))) {
+        if (!byDay.has(e.spentOn)) byDay.set(e.spentOn, []);
+        byDay.get(e.spentOn).push(e);
+      }
+      document.getElementById("finEntries").innerHTML = byDay.size
+        ? [...byDay.entries()].map(([day, list]) => {
+            const label = new Date(day + "T00:00:00").toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short" });
+            const dayTotal = list.reduce((s, e) => s + e.amountPaise, 0);
+            return `
+              <div class="flex justify-between text-xs text-neutral-500 font-semibold pt-3 pb-1"><span>${label}</span><span class="font-mono-clean">${rupees(dayTotal)}</span></div>
+              ${list.map((e) => `
+                <div class="flex justify-between items-start py-1.5 border-b border-neutral-800/60">
+                  <div>
+                    <div class="text-sm text-neutral-100">${escapeHtml(e.category || "")}${e.note ? ` <span class="text-neutral-400">· ${escapeHtml(e.note)}</span>` : ""}</div>
+                    <div class="text-xs text-neutral-500 font-mono-clean">${escapeHtml([e.for, e.method, e.vehicle].filter(Boolean).join(" · "))}</div>
+                  </div>
+                  <div class="text-sm font-mono-clean text-neutral-100">${rupees(e.amountPaise)}</div>
+                </div>`).join("")}`;
+          }).join("")
+        : `<div class="text-xs text-neutral-500">No payments logged this month.</div>`;
+    }
+
+    document.getElementById("finPrev").addEventListener("click", () => { finMonth = shiftMonth(finMonth, -1); renderFinance(); });
+    document.getElementById("finNext").addEventListener("click", () => { finMonth = shiftMonth(finMonth, 1); renderFinance(); });
+
+    function listenForFinance() {
+      if (unsubscribeExpenses) unsubscribeExpenses();
+      if (unsubscribeFinanceMeta) unsubscribeFinanceMeta();
+      unsubscribeExpenses = onSnapshot(collection(db, "expenses"), (snap) => {
+        allExpenses = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        renderFinance();
+      }, (err) => console.error("expenses listener error:", err));
+      unsubscribeFinanceMeta = onSnapshot(doc(db, "finance_meta", "state"), (snap) => {
+        financeResetAt = snap.exists() ? snap.data().resetAt || null : null;
+        renderFinance();
+      }, (err) => console.error("finance_meta listener error:", err));
+    }
+
+    function stopFinance() {
+      if (unsubscribeExpenses) { unsubscribeExpenses(); unsubscribeExpenses = null; }
+      if (unsubscribeFinanceMeta) { unsubscribeFinanceMeta(); unsubscribeFinanceMeta = null; }
+      allExpenses = [];
+    }
+
     backToThreadsBtn.addEventListener("click", () => {
       activeThreadKey = null;
       renderThreads();
@@ -318,13 +481,16 @@
     });
 
     function updateTabUI() {
-      if (currentTab === "INBOX") {
-        tabInboxBtn.className = "px-5 py-2 rounded-xl text-xs font-bold tracking-wider transition-all duration-150 bg-neutral-800 text-white shadow-sm flex items-center space-x-2.5";
-        tabArchiveBtn.className = "px-5 py-2 rounded-xl text-xs font-bold tracking-wider text-neutral-400 hover:text-neutral-200 transition-all duration-150 flex items-center space-x-2.5";
-      } else {
-        tabArchiveBtn.className = "px-5 py-2 rounded-xl text-xs font-bold tracking-wider transition-all duration-150 bg-neutral-800 text-white shadow-sm flex items-center space-x-2.5";
-        tabInboxBtn.className = "px-5 py-2 rounded-xl text-xs font-bold tracking-wider text-neutral-400 hover:text-neutral-200 transition-all duration-150 flex items-center space-x-2.5";
-      }
+      const on = "px-5 py-2 rounded-xl text-xs font-bold tracking-wider transition-all duration-150 bg-neutral-800 text-white shadow-sm flex items-center space-x-2.5";
+      const off = "px-5 py-2 rounded-xl text-xs font-bold tracking-wider text-neutral-400 hover:text-neutral-200 transition-all duration-150 flex items-center space-x-2.5";
+      tabInboxBtn.className = currentTab === "INBOX" ? on : off;
+      tabArchiveBtn.className = currentTab === "ARCHIVE" ? on : off;
+      tabFinanceBtn.className = currentTab === "FINANCE" ? on : off;
+      const fin = currentTab === "FINANCE";
+      financeView.classList.toggle("hidden", !fin);
+      searchWrap.classList.toggle("hidden", fin);
+      threadList.classList.toggle("hidden", fin);
+      if (fin) messageHistoryList.classList.add("hidden");
       renderIcons();
     }
 
@@ -339,6 +505,7 @@
     };
 
     const doLogout = async () => {
+      stopFinance();
       if (unsubscribeFirestore) {
         unsubscribeFirestore();
         unsubscribeFirestore = null;
@@ -399,6 +566,7 @@
 
       renderIcons();
       listenForMessages();
+      listenForFinance();
     });
 
     function formatTime(timestamp) {
@@ -459,6 +627,7 @@
     }
 
     function renderThreads() {
+      if (currentTab === "FINANCE") return;
       // Toggle views
       threadHeader.classList.add("hidden");
       threadListControls.classList.remove("hidden");
