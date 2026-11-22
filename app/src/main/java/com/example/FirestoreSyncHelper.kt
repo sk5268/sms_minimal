@@ -342,11 +342,11 @@ object FirestoreSyncHelper {
             Log.e(TAG, "Error reconciling deleted messages in Firestore", e)
         }
 
-        // Tagged debits ride along so Jarvis's finance tables stay current.
+        // Expenses ride along so the cloud copy of the ledger stays current.
         try {
             com.example.finance.FinanceCloudSync.syncAll(context)
         } catch (e: Exception) {
-            Log.e(TAG, "Error syncing debits", e)
+            Log.e(TAG, "Error syncing expenses", e)
         }
 
         withContext(Dispatchers.Main) {

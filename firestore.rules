@@ -15,7 +15,16 @@ service cloud.firestore {
       allow read, write: if isOwner();
     }
 
-    // Tagged debits mirrored from the phone for Jarvis's finance tables.
+    // Finance v2: hand-logged expenses and ledger state (resetAt, settlements).
+    match /expenses/{expenseId} {
+      allow read, write: if isOwner();
+    }
+    match /finance_meta/{docId} {
+      allow read, write: if isOwner();
+    }
+
+    // Finance v1 auto-parsed ledger. Kept writable only so the app can purge it;
+    // remove this block once the purge has run.
     match /debits/{debitId} {
       allow read, write: if isOwner();
     }

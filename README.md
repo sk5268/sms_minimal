@@ -1,4 +1,4 @@
-# SMS Lite
+# SMS Pro
 
 A high-performance, dark-theme-only Android SMS client built with Jetpack Compose. Designed to be the default SMS app — fast, battery-efficient, and completely bloat-free.
 

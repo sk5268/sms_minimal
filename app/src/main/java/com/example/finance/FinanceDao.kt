@@ -4,173 +4,117 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import androidx.room.Update
+import androidx.room.Transaction
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
-
-data class CategoryTotal(
-    val categoryId: Long,
-    val totalPaise: Long
-)
-
-data class DailyTotal(
-    val dayStart: Long,
-    val totalPaise: Long
-)
 
 @Dao
 interface FinanceDao {
-    @Query("SELECT * FROM categories ORDER BY CASE WHEN LOWER(name) = 'uncategorized' THEN 0 ELSE 1 END ASC, LOWER(name) ASC")
+
+    // --- Setup -----------------------------------------------------------------------------
+
+    @Query("SELECT * FROM people ORDER BY sortOrder, id")
+    fun observePeople(): Flow<List<PersonEntity>>
+
+    @Query("SELECT * FROM people ORDER BY sortOrder, id")
+    suspend fun getPeople(): List<PersonEntity>
+
+    @Query("SELECT * FROM for_options ORDER BY sortOrder, id")
+    fun observeForOptions(): Flow<List<ForOptionEntity>>
+
+    @Query("SELECT * FROM for_options ORDER BY sortOrder, id")
+    suspend fun getForOptions(): List<ForOptionEntity>
+
+    @Query("SELECT * FROM categories ORDER BY sortOrder, id")
     fun observeCategories(): Flow<List<CategoryEntity>>
 
-    @Query("SELECT * FROM categories ORDER BY CASE WHEN LOWER(name) = 'uncategorized' THEN 0 ELSE 1 END ASC, LOWER(name) ASC")
+    @Query("SELECT * FROM categories ORDER BY sortOrder, id")
     suspend fun getCategories(): List<CategoryEntity>
 
-    @Query("SELECT * FROM categories WHERE id = :id LIMIT 1")
-    suspend fun getCategoryById(id: Long): CategoryEntity?
+    @Query("SELECT * FROM payment_methods ORDER BY sortOrder, id")
+    fun observeMethods(): Flow<List<PaymentMethodEntity>>
 
-    @Query("SELECT * FROM categories WHERE name = :name LIMIT 1")
-    suspend fun getCategoryByName(name: String): CategoryEntity?
+    @Query("SELECT * FROM payment_methods ORDER BY sortOrder, id")
+    suspend fun getMethods(): List<PaymentMethodEntity>
 
-    @Insert(onConflict = OnConflictStrategy.ABORT)
+    @Query("SELECT * FROM vehicles ORDER BY id")
+    fun observeVehicles(): Flow<List<VehicleEntity>>
+
+    @Query("SELECT * FROM vehicles ORDER BY id")
+    suspend fun getVehicles(): List<VehicleEntity>
+
+    @Insert
+    suspend fun insertPerson(person: PersonEntity): Long
+
+    @Insert
+    suspend fun insertForOption(option: ForOptionEntity): Long
+
+    @Insert
     suspend fun insertCategory(category: CategoryEntity): Long
 
-    @Update
-    suspend fun updateCategory(category: CategoryEntity)
+    @Insert
+    suspend fun insertMethod(method: PaymentMethodEntity): Long
 
-    @Query("UPDATE categories SET parentCategoryId = :parentCategoryId WHERE id = :categoryId")
-    suspend fun updateParentCategory(categoryId: Long, parentCategoryId: Long?)
+    @Insert
+    suspend fun insertVehicle(vehicle: VehicleEntity): Long
 
-    @Query("UPDATE categories SET parentCategoryId = NULL WHERE parentCategoryId = :parentCategoryId")
-    suspend fun unlinkSubcategories(parentCategoryId: Long)
+    // --- Expenses --------------------------------------------------------------------------
 
-    @Query("DELETE FROM categories WHERE id = :id AND isSystem = 0")
-    suspend fun deleteCategory(id: Long)
+    @Query("SELECT * FROM expenses WHERE deletedAt IS NULL ORDER BY spentOn DESC, createdAt DESC")
+    fun observeExpenses(): Flow<List<ExpenseEntity>>
 
-    @Query("UPDATE debits SET categoryId = :newCategoryId WHERE categoryId = :oldCategoryId")
-    suspend fun reassignDebits(oldCategoryId: Long, newCategoryId: Long)
+    /** Includes soft-deleted rows, so the cloud copy can learn about deletions. */
+    @Query("SELECT * FROM expenses")
+    suspend fun allExpensesIncludingDeleted(): List<ExpenseEntity>
 
-    @Query("SELECT * FROM debits ORDER BY occurredAt DESC")
-    fun observeDebits(): Flow<List<DebitEntity>>
+    @Query("SELECT * FROM expenses WHERE id = :id LIMIT 1")
+    suspend fun getExpense(id: String): ExpenseEntity?
 
-    /** Debits sitting in Uncategorized are untagged, whatever put them there. */
-    @Query("UPDATE debits SET tagSource = 'none', autoCategorized = 0 WHERE categoryId = :categoryId")
-    suspend fun untagCategory(categoryId: Long)
+    @Upsert
+    suspend fun upsertExpense(expense: ExpenseEntity)
 
-    @Query("SELECT * FROM debits WHERE categoryId = :categoryId ORDER BY occurredAt DESC")
-    fun observeDebitsByCategory(categoryId: Long): Flow<List<DebitEntity>>
+    @Query("UPDATE expenses SET deletedAt = :now, updatedAt = :now WHERE id = :id")
+    suspend fun softDeleteExpense(id: String, now: Long)
 
-    @Query("SELECT * FROM debits WHERE id = :id LIMIT 1")
-    suspend fun getDebitById(id: Long): DebitEntity?
+    // --- Days, statements, hints -----------------------------------------------------------
 
-    @Query("SELECT * FROM debits WHERE messageKey = :messageKey LIMIT 1")
-    suspend fun getDebitByMessageKey(messageKey: String): DebitEntity?
-
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertDebit(debit: DebitEntity): Long
-
-    @Update
-    suspend fun updateDebit(debit: DebitEntity)
-
-    @Query("DELETE FROM debits WHERE id = :id")
-    suspend fun deleteDebitById(id: Long)
-
-    @Query("DELETE FROM debits WHERE messageKey = :messageKey")
-    suspend fun deleteDebitByMessageKey(messageKey: String)
-
-    @Query("SELECT EXISTS(SELECT 1 FROM ignored_sms WHERE messageKey = :messageKey)")
-    suspend fun isIgnored(messageKey: String): Boolean
+    @Query("SELECT * FROM day_status")
+    fun observeDayStatus(): Flow<List<DayStatusEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertIgnored(ignored: IgnoredSmsEntity)
+    suspend fun setDayStatus(status: DayStatusEntity)
 
-    @Query(
-        """
-        SELECT * FROM debits
-        WHERE tagSource = 'manual' AND payeeKey = :payeeKey
-        ORDER BY occurredAt DESC LIMIT :limit
-        """
-    )
-    suspend fun manualTagsForPayee(payeeKey: String, limit: Int = 10): List<DebitEntity>
-
-    @Query(
-        """
-        SELECT * FROM debits
-        WHERE tagSource = 'manual' AND lat IS NOT NULL
-          AND lat BETWEEN :minLat AND :maxLat AND lng BETWEEN :minLng AND :maxLng
-        ORDER BY occurredAt DESC LIMIT 50
-        """
-    )
-    suspend fun manualTagsInBox(minLat: Double, maxLat: Double, minLng: Double, maxLng: Double): List<DebitEntity>
-
-    @Query(
-        """
-        SELECT categoryId FROM debits
-        WHERE tagSource = 'manual' AND occurredAt >= :since
-        GROUP BY categoryId ORDER BY COUNT(*) DESC LIMIT :limit
-        """
-    )
-    suspend fun frequentCategoryIds(since: Long, limit: Int = 6): List<Long>
-
-    @Query("SELECT * FROM debits WHERE categoryId IN (:categoryIds) ORDER BY occurredAt ASC")
-    suspend fun debitsInCategories(categoryIds: List<Long>): List<DebitEntity>
-
-    @Query("SELECT * FROM debits ORDER BY occurredAt DESC")
-    suspend fun allDebits(): List<DebitEntity>
-
-    @Query("SELECT * FROM keyword_rules")
-    suspend fun getKeywordRules(): List<KeywordRuleEntity>
+    @Query("SELECT * FROM statements ORDER BY cycleStart DESC")
+    fun observeStatements(): Flow<List<StatementEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertKeywordRule(rule: KeywordRuleEntity)
+    suspend fun dismissHint(dismissal: HintDismissalEntity)
 
-    @Query("DELETE FROM keyword_rules WHERE id = :id")
-    suspend fun deleteKeywordRule(id: Long)
+    // --- Reset -----------------------------------------------------------------------------
 
-    @Query("SELECT COALESCE(SUM(amountPaise), 0) FROM debits WHERE occurredAt >= :start AND occurredAt < :end")
-    suspend fun sumBetween(start: Long, end: Long): Long
+    @Query("DELETE FROM expenses") suspend fun clearExpenses()
+    @Query("DELETE FROM day_status") suspend fun clearDayStatus()
+    @Query("DELETE FROM statements") suspend fun clearStatements()
+    @Query("DELETE FROM hint_dismissals") suspend fun clearHintDismissals()
+    @Query("DELETE FROM vehicles") suspend fun clearVehicles()
+    @Query("DELETE FROM for_options") suspend fun clearForOptions()
+    @Query("DELETE FROM categories") suspend fun clearCategories()
+    @Query("DELETE FROM payment_methods") suspend fun clearMethods()
+    @Query("DELETE FROM people") suspend fun clearPeople()
 
-    @Query("SELECT COALESCE(SUM(amountPaise), 0) FROM debits WHERE categoryId = :categoryId AND occurredAt >= :start AND occurredAt < :end")
-    suspend fun categorySumBetween(categoryId: Long, start: Long, end: Long): Long
-
-    @Query("SELECT COALESCE(SUM(amountPaise), 0) FROM debits")
-    suspend fun sumAll(): Long
-
-    @Query("SELECT categoryId, COALESCE(SUM(amountPaise), 0) AS totalPaise FROM debits WHERE occurredAt >= :start AND occurredAt < :end GROUP BY categoryId")
-    suspend fun categoryTotalsBetween(start: Long, end: Long): List<CategoryTotal>
-
-    @Query(
-        """
-        SELECT (occurredAt / 86400000) * 86400000 AS dayStart,
-               COALESCE(SUM(amountPaise), 0) AS totalPaise
-        FROM debits
-        WHERE occurredAt >= :since
-        GROUP BY dayStart
-        ORDER BY dayStart ASC
-        """
-    )
-    suspend fun dailyTotalsSince(since: Long): List<DailyTotal>
-
-    @Query(
-        """
-        SELECT (occurredAt / 86400000) * 86400000 AS dayStart,
-               COALESCE(SUM(amountPaise), 0) AS totalPaise
-        FROM debits
-        WHERE occurredAt >= :start AND occurredAt < :end
-        GROUP BY dayStart
-        ORDER BY dayStart ASC
-        """
-    )
-    suspend fun dailyTotalsBetween(start: Long, end: Long): List<DailyTotal>
-
-    @Query("SELECT COUNT(DISTINCT (occurredAt / 86400000)) FROM debits WHERE occurredAt >= :start AND occurredAt < :end")
-    suspend fun distinctDaysBetween(start: Long, end: Long): Int
-
-    @Query("SELECT COUNT(DISTINCT (strftime('%Y-%m', occurredAt / 1000, 'unixepoch'))) FROM debits")
-    suspend fun distinctMonthsCount(): Int
-
-    @Query("SELECT MIN(occurredAt) FROM debits")
-    suspend fun earliestDebitTime(): Long?
-
-    @Query("SELECT COUNT(*) FROM debits")
-    suspend fun debitCount(): Int
+    /** Wipes the ledger. With [includeSetup], people, options, categories, methods and vehicles go too. */
+    @Transaction
+    suspend fun resetAll(includeSetup: Boolean) {
+        clearExpenses()
+        clearDayStatus()
+        clearStatements()
+        clearHintDismissals()
+        if (includeSetup) {
+            clearVehicles()
+            clearForOptions()
+            clearCategories()
+            clearMethods()
+            clearPeople()
+        }
+    }
 }

@@ -13,10 +13,6 @@ import android.os.Build
 import android.provider.ContactsContract
 import android.provider.Telephony
 import androidx.core.app.NotificationCompat
-import com.example.finance.DebitNotifier
-import com.example.finance.FinanceRepository
-import com.example.finance.LocationCapture
-import kotlinx.coroutines.runBlocking
 
 class SmsReceiver : BroadcastReceiver() {
 
@@ -213,25 +209,6 @@ class SmsReceiver : BroadcastReceiver() {
 
 
 
-        var debit: FinanceRepository.IngestResult? = null
-        val parsedDebit = DebitParser.parse(body, sender)
-        if (parsedDebit != null) {
-            debit = runBlocking {
-                // Where the phone is right now is where the payment happened.
-                val fix = if (LocationCapture.hasBackgroundPermission(context)) {
-                    LocationCapture.currentFix(context, timeoutMs = 4_000L)
-                } else null
-                FinanceRepository.getInstance(context).ingestDebit(
-                    amountPaise = parsedDebit.amountPaise,
-                    sender = sender,
-                    snippet = parsedDebit.snippet,
-                    occurredAt = timestamp,
-                    body = body,
-                    fix = fix
-                )
-            }
-        }
-
         val displayName = getContactName(context, sender) ?: sender
 
         showSmsNotification(
@@ -242,11 +219,7 @@ class SmsReceiver : BroadcastReceiver() {
             otp = otp,
             smsUriString = insertedUri?.toString().orEmpty(),
             threadId = threadId,
-            messageId = messageId,
-            debit = debit,
-            debitAmountPaise = parsedDebit?.amountPaise,
-            debitSnippet = parsedDebit?.snippet,
-            debitOccurredAt = timestamp
+            messageId = messageId
         )
     }
 
@@ -355,11 +328,7 @@ class SmsReceiver : BroadcastReceiver() {
         otp: String?,
         smsUriString: String,
         threadId: Long,
-        messageId: Long?,
-        debit: FinanceRepository.IngestResult?,
-        debitAmountPaise: Long?,
-        debitSnippet: String?,
-        debitOccurredAt: Long
+        messageId: Long?
     ) {
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -449,20 +418,7 @@ class SmsReceiver : BroadcastReceiver() {
             )
         }
 
-        var actionCount = if (!otp.isNullOrEmpty()) 1 else 0
-        if (debit != null && debitAmountPaise != null && !debitSnippet.isNullOrBlank()) {
-            actionCount += DebitNotifier.addActions(
-                context = context,
-                builder = builder,
-                result = debit,
-                amountPaise = debitAmountPaise,
-                sender = sender,
-                snippet = debitSnippet,
-                messageKey = SmsIdentity.key(debitOccurredAt, sender, debitSnippet),
-                notifId = notifId
-            )
-        }
-
+        val actionCount = if (!otp.isNullOrEmpty()) 1 else 0
         // Android shows three actions at most.
         if (actionCount < 3 && (smsUriString.isNotEmpty() || (messageId != null && messageId > 0L))) {
             val deleteIntent = Intent(context, NotificationActionReceiver::class.java).apply {

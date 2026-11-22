@@ -27,4 +27,4 @@ if [ ! -f "$APK_PATH" ]; then
     exit 1
 fi
 
-curl -F "chat_id=$TELEGRAM_CHAT_ID" -F "document=@$APK_PATH" -F "caption=SMS Minimal (Release)" "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"
+curl -F "chat_id=$TELEGRAM_CHAT_ID" -F "document=@$APK_PATH" -F "caption=SMS Pro (Release)" "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"

@@ -10,87 +10,65 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.security.MessageDigest
-import kotlin.math.round
 
 /**
- * Mirrors tagged debits to Firestore collection `debits` so Jarvis can build its
- * daily/monthly tables without re-parsing SMS. Owner-only rules apply.
+ * Mirrors expenses to this app's Firestore so the web viewer (and any other reader of the
+ * owner's cloud copy) sees the same ledger. The phone is the source of truth.
  *
- * The phone is the source of truth: removed debits are soft-deleted (`deletedAt`)
- * so an offline reader still sees the removal; nothing is hard-deleted here.
+ * - `expenses/{uuid}`: one doc per expense; deletions are soft (`deletedAt`, `updatedAt` bumped).
+ * - `finance_meta/state`: `resetAt` tells readers that everything before it is gone.
+ * - `debits`: the v1 auto-parsed ledger. Purged once, and again on every reset.
  */
 object FinanceCloudSync {
     private const val TAG = "FinanceCloudSync"
-    const val COLLECTION = "debits"
-    const val SCHEMA_VERSION = 1
+    const val COLLECTION = "expenses"
+    const val LEGACY_COLLECTION = "debits"
+    const val META_COLLECTION = "finance_meta"
+    const val META_DOC = "state"
+    const val SCHEMA_VERSION = 2
+
+    private const val PREFS = "finance_cloud_prefs"
+    private const val KEY_LEGACY_PURGED = "legacy_debits_purged"
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    fun docId(messageKey: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(messageKey.toByteArray(Charsets.UTF_8))
-        return "d_" + digest.take(12).joinToString("") { "%02x".format(it) }
-    }
-
-    fun push(context: Context, debitId: Long) {
+    fun push(context: Context, expenseId: String) {
         if (CloudAuth.signedInUser() == null) return
         val appContext = context.applicationContext
         scope.launch {
             try {
                 val dao = FinanceDatabase.getInstance(appContext).financeDao()
-                val debit = dao.getDebitById(debitId) ?: return@launch
-                val categories = dao.getCategories().associateBy { it.id }
-                FirebaseFirestore.getInstance().collection(COLLECTION)
-                    .document(docId(debit.messageKey))
-                    .set(toDoc(debit, categories), SetOptions.merge())
+                val expense = dao.getExpense(expenseId) ?: return@launch
+                Tasks.await(
+                    FirebaseFirestore.getInstance().collection(COLLECTION).document(expense.id)
+                        .set(toDoc(expense, Lookups.load(dao)), SetOptions.merge())
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "push failed", e)
             }
         }
     }
 
-    fun markDeleted(messageKey: String) {
-        if (CloudAuth.signedInUser() == null || messageKey.isBlank()) return
-        scope.launch {
-            try {
-                FirebaseFirestore.getInstance().collection(COLLECTION)
-                    .document(docId(messageKey))
-                    .set(deletion(System.currentTimeMillis()), SetOptions.merge())
-            } catch (e: Exception) {
-                Log.e(TAG, "markDeleted failed", e)
-            }
-        }
-    }
-
-    fun syncAllInBackground(context: Context) {
-        val appContext = context.applicationContext
-        scope.launch {
-            try {
-                syncAll(appContext)
-            } catch (e: Exception) {
-                Log.e(TAG, "syncAll failed", e)
-            }
-        }
-    }
-
-    /** Full upload plus reconciliation; run after the SMS bulk sync and category edits. */
+    /** Full upload; runs after the SMS bulk sync. Also purges the v1 `debits` collection once. */
     suspend fun syncAll(context: Context): Int {
         if (CloudAuth.signedInUser() == null) return 0
-        val dao = FinanceDatabase.getInstance(context.applicationContext).financeDao()
-        val categories = dao.getCategories().associateBy { it.id }
-        val debits = dao.allDebits()
+        val appContext = context.applicationContext
+        val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val db = FirebaseFirestore.getInstance()
-        val activeIds = HashSet<String>()
-        var count = 0
-        for (chunk in debits.chunked(250)) {
-            val batch = db.batch()
-            for (debit in chunk) {
-                val id = docId(debit.messageKey)
-                activeIds += id
-                val doc = toDoc(debit, categories).toMutableMap()
-                doc["deletedAt"] = com.google.firebase.firestore.FieldValue.delete()
-                batch.set(db.collection(COLLECTION).document(id), doc, SetOptions.merge())
+        if (!prefs.getBoolean(KEY_LEGACY_PURGED, false)) {
+            try {
+                deleteCollection(db, LEGACY_COLLECTION)
+                prefs.edit().putBoolean(KEY_LEGACY_PURGED, true).apply()
+            } catch (e: Exception) {
+                Log.e(TAG, "legacy purge failed", e)
             }
+        }
+        val dao = FinanceDatabase.getInstance(appContext).financeDao()
+        val lookups = Lookups.load(dao)
+        var count = 0
+        for (chunk in dao.allExpensesIncludingDeleted().chunked(250)) {
+            val batch = db.batch()
+            chunk.forEach { batch.set(db.collection(COLLECTION).document(it.id), toDoc(it, lookups), SetOptions.merge()) }
             try {
                 Tasks.await(batch.commit())
                 count += chunk.size
@@ -98,51 +76,80 @@ object FinanceCloudSync {
                 Log.e(TAG, "batch failed", e)
             }
         }
-        try {
-            val now = System.currentTimeMillis()
-            val stale = Tasks.await(db.collection(COLLECTION).get()).documents
-                .filter { it.id !in activeIds && it.getLong("deletedAt") == null }
-            for (chunk in stale.chunked(250)) {
-                val batch = db.batch()
-                chunk.forEach { batch.set(it.reference, deletion(now), SetOptions.merge()) }
-                Tasks.await(batch.commit())
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "reconcile failed", e)
-        }
         return count
     }
 
-    private fun toDoc(debit: DebitEntity, categories: Map<Long, CategoryEntity>): Map<String, Any?> {
-        val category = categories[debit.categoryId]
-        val parent = category?.parentCategoryId?.let { categories[it] }
-        return mapOf(
-            "schema" to SCHEMA_VERSION,
-            "amountPaise" to debit.amountPaise,
-            "occurredAt" to debit.occurredAt,
-            "bankSender" to debit.sender,
-            "snippet" to debit.snippet,
-            "payeeKey" to debit.payeeKey,
-            "payeeName" to debit.payeeName,
-            "category" to (category?.name ?: "Uncategorized"),
-            "parentCategory" to parent?.name,
-            "tagSource" to debit.tagSource,
-            "note" to debit.note,
-            "manualEntry" to debit.isManualEntry(),
-            // ~11 m precision is plenty for "where do I spend" and keeps the doc small.
-            "lat" to debit.lat?.let { round4(it) },
-            "lng" to debit.lng?.let { round4(it) },
-            "locAccuracyM" to debit.locAccuracyM?.let { round(it) },
-            "tripKm" to debit.tripKm,
-            "litres" to debit.litres,
-            "fuelPricePerL" to debit.fuelPricePerL,
-            "updatedAt" to debit.updatedAt,
-            "syncedAt" to System.currentTimeMillis()
-        )
+    /** Hard-deletes every expense doc (and any v1 debit doc) and stamps `resetAt`. Blocking. */
+    fun wipe(context: Context): Boolean {
+        if (CloudAuth.signedInUser() == null) return true
+        return try {
+            val db = FirebaseFirestore.getInstance()
+            deleteCollection(db, COLLECTION)
+            deleteCollection(db, LEGACY_COLLECTION)
+            Tasks.await(
+                db.collection(META_COLLECTION).document(META_DOC)
+                    .set(mapOf("resetAt" to System.currentTimeMillis(), "schema" to SCHEMA_VERSION), SetOptions.merge())
+            )
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_LEGACY_PURGED, true).apply()
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "wipe failed", e)
+            false
+        }
     }
 
-    /** Readers follow `updatedAt`, so a deletion bumps it too. */
-    private fun deletion(now: Long): Map<String, Any> = mapOf("deletedAt" to now, "updatedAt" to now)
+    private fun deleteCollection(db: FirebaseFirestore, name: String) {
+        while (true) {
+            val docs = Tasks.await(db.collection(name).limit(250).get()).documents
+            if (docs.isEmpty()) return
+            val batch = db.batch()
+            docs.forEach { batch.delete(it.reference) }
+            Tasks.await(batch.commit())
+        }
+    }
 
-    private fun round4(v: Double) = round(v * 10_000.0) / 10_000.0
+    private class Lookups(
+        val people: Map<Long, PersonEntity>,
+        val forOptions: Map<Long, ForOptionEntity>,
+        val categories: Map<Long, CategoryEntity>,
+        val methods: Map<Long, PaymentMethodEntity>,
+        val vehicles: Map<Long, VehicleEntity>
+    ) {
+        companion object {
+            suspend fun load(dao: FinanceDao) = Lookups(
+                dao.getPeople().associateBy { it.id },
+                dao.getForOptions().associateBy { it.id },
+                dao.getCategories().associateBy { it.id },
+                dao.getMethods().associateBy { it.id },
+                dao.getVehicles().associateBy { it.id }
+            )
+        }
+    }
+
+    /** Names are denormalised so readers need no joins. */
+    private fun toDoc(e: ExpenseEntity, l: Lookups): Map<String, Any?> {
+        val forOption = l.forOptions[e.forId]
+        val bearer = forOption?.let { l.people[it.personId] }
+        val method = l.methods[e.methodId]
+        return mapOf(
+            "schema" to SCHEMA_VERSION,
+            "amountPaise" to e.amountPaise,
+            "spentOn" to e.spentOn,
+            "method" to method?.name,
+            "methodType" to method?.type,
+            "for" to forOption?.name,
+            "bearer" to bearer?.name,
+            "bearerIsSelf" to bearer?.isSelf,
+            "category" to l.categories[e.categoryId]?.name,
+            "vehicle" to e.vehicleId?.let { l.vehicles[it]?.name },
+            "tripKm" to e.tripKm,
+            "litres" to e.litres,
+            "pricePerLitre" to e.pricePerLitre,
+            "note" to e.note,
+            "createdAt" to e.createdAt,
+            "updatedAt" to e.updatedAt,
+            "deletedAt" to e.deletedAt
+        )
+    }
 }
