@@ -149,22 +149,42 @@ fun FinanceScreen() {
     val forById = forOptions.associateBy { it.id }
     val methodById = methods.associateBy { it.id }
     val today = FinanceDates.today()
-    val byDay = expenses.groupBy { it.spentOn }.toSortedMap(compareByDescending { it })
+
+    // --- Month view (plan §9) ---
+    val thisMonth = FinanceSummary.monthOf(today)
+    var month by remember { mutableStateOf(thisMonth) }
+    var filter by remember { mutableStateOf(FinanceSummary.Filter()) }
+    val activePeople = people.filterNot { it.archived }
+    val selfId = people.firstOrNull { it.isSelf }?.id ?: 0L
+    var chartPersonId by remember { mutableStateOf<Long?>(null) }
+    val colorIndex = people.filterNot { it.isSelf }.mapIndexed { i, p -> p.id to i }.toMap()
+    fun colorOf(pid: Long): Color = people.firstOrNull { it.id == pid }.let { personColor(it, colorIndex[pid] ?: 0) }.let {
+        if (pid == -1L) TextSecondary else it
+    }
+    val firstDay = remember { DailyNudge.firstDay(context) }
+    val monthExpenses = expenses.filter { FinanceSummary.inMonth(it.spentOn, month) }
+    val shown = FinanceSummary.apply(monthExpenses, filter, forOptions)
+    val byDay = shown.groupBy { it.spentOn }.toSortedMap(compareByDescending { it })
 
     Box(Modifier.fillMaxSize().background(OLEDBlack)) {
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                    FinLabel("Payments")
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        "Setup", color = AccentBlue, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
-                        modifier = Modifier.clickable { showSetup = true }.padding(8.dp)
-                    )
-                }
+            item(key = "month") {
+                MonthHeader(
+                    month, canGoNext = month < thisMonth,
+                    onPrev = { month = month.minusMonths(1) }, onNext = { month = month.plusMonths(1) },
+                    onSetup = { showSetup = true }
+                )
+            }
+            item(key = "totals") {
+                PersonTotals(
+                    FinanceSummary.personTotals(expenses, month, people, forOptions, methods),
+                    colorOf = { colorOf(it.id) },
+                    selectedPersonId = filter.personId,
+                    onPick = { filter = filter.copy(personId = it) }
+                )
             }
 
             settlementMethod?.let { m ->
@@ -186,10 +206,33 @@ fun FinanceScreen() {
                 }
             }
 
-            if (expenses.isEmpty()) {
+            item(key = "days") {
+                DayStrip(
+                    FinanceSummary.dayStrip(month, today, firstDay, expenses.map { it.spentOn }.toSet(), dayStatus.associate { it.date to it.status }),
+                    onDay = { d -> sheet = SheetState.Add(d) }
+                )
+            }
+            item(key = "where") {
+                val pid = chartPersonId ?: selfId
+                WhereItWent(activePeople, pid, { chartPersonId = it }, FinanceSummary.categoryBars(expenses, month, pid, forOptions, categories))
+            }
+            item(key = "trend") {
+                Trend(FinanceSummary.trend(expenses, minOf(thisMonth, month.plusMonths(5)), forOptions), people, ::colorOf, month) { month = it }
+            }
+            FinanceSummary.fuel(expenses, vehicles, categories, month).forEach { (v, stats) ->
+                item(key = "fuel_${v.id}") { FuelCard(v, stats) }
+            }
+            item(key = "filters") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    FinLabel("Entries · ${formatRupees(shown.sumOf { it.amountPaise })}")
+                    EntryFilters(filter, activePeople, setup.methods, setup.categories) { filter = it }
+                }
+            }
+
+            if (shown.isEmpty()) {
                 item {
                     FinCard {
-                        FinBody("Nothing logged yet.")
+                        FinBody(if (filter.active) "Nothing matches these filters." else "Nothing logged this month.")
                         FinHint("Tap + to log a payment. Set up who you pay for (family, siblings) and your cards in Setup first.")
                     }
                 }
