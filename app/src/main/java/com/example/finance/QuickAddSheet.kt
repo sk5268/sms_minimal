@@ -75,6 +75,7 @@ fun QuickAddSheet(
     existing: ExpenseEntity?,
     initialDay: String,
     defaultMethodId: Long?,
+    initialAmountPaise: Long? = null,
     onSave: suspend (ExpenseDraft) -> Unit,
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -91,7 +92,7 @@ fun QuickAddSheet(
     val isEdit = existing != null
     val today = remember { FinanceDates.today() }
 
-    var amount by remember { mutableStateOf(existing?.let { paiseToInput(it.amountPaise) } ?: "") }
+    var amount by remember { mutableStateOf(existing?.let { paiseToInput(it.amountPaise) } ?: initialAmountPaise?.let(::paiseToInput) ?: "") }
     var day by remember { mutableStateOf(existing?.spentOn ?: initialDay) }
     var methodId by remember {
         mutableStateOf(existing?.methodId ?: defaultMethodId?.takeIf { id -> setup.methods.any { it.id == id } } ?: setup.methods.firstOrNull()?.id)

@@ -179,6 +179,21 @@ class FinanceRepository private constructor(private val context: Context) {
         raw.mapValues { (day, hints) -> SmsHints.visible(hints, expenses[day].orEmpty(), dismissed) }
     }
 
+    // --- Settlement (plan §8) -----------------------------------------------------------------
+
+    fun observeStatements(): Flow<List<StatementEntity>> = dao.observeStatements()
+
+    private suspend fun statementFor(methodId: Long, cycle: Settlement.Cycle) =
+        dao.getStatement(methodId, cycle.start) ?: StatementEntity(methodId = methodId, cycleStart = cycle.start, cycleEnd = cycle.end)
+
+    suspend fun setBill(methodId: Long, cycle: Settlement.Cycle, billPaise: Long?) = io {
+        dao.upsertStatement(statementFor(methodId, cycle).copy(billAmountPaise = billPaise, settledAt = null))
+    }
+
+    suspend fun setSettled(methodId: Long, cycle: Settlement.Cycle, settled: Boolean) = io {
+        dao.upsertStatement(statementFor(methodId, cycle).copy(settledAt = if (settled) System.currentTimeMillis() else null))
+    }
+
     suspend fun deleteExpense(id: String) = withContext(Dispatchers.IO) {
         dao.softDeleteExpense(id, System.currentTimeMillis())
         FinanceCloudSync.push(context, id)

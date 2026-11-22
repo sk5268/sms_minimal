@@ -77,7 +77,7 @@ object FinanceLaunch {
 
 /** The sheet is either closed, adding (for a day), or editing one expense. */
 private sealed interface SheetState {
-    data class Add(val day: String) : SheetState
+    data class Add(val day: String, val amountPaise: Long? = null, val methodId: Long? = null) : SheetState
     data class Edit(val expense: ExpenseEntity) : SheetState
 }
 
@@ -140,6 +140,11 @@ fun FinanceScreen() {
     val expensesByDay = expenses.groupBy { it.spentOn }
     fun hintsFor(day: String) = SmsHints.visible(rawHints[day].orEmpty(), expensesByDay[day].orEmpty(), dismissedSet)
 
+    val statements by repo.observeStatements().collectAsState(initial = emptyList())
+    val settlementMethod = methods.firstOrNull { it.isSettlementCard && !it.archived && it.type == MethodType.CREDIT }
+    val statementDay = settlementMethod?.statementDay ?: 1
+    var cycle by remember(settlementMethod?.id, statementDay) { mutableStateOf(Settlement.cycleFor(FinanceDates.today(), statementDay)) }
+
     val categoryById = categories.associateBy { it.id }
     val forById = forOptions.associateBy { it.id }
     val methodById = methods.associateBy { it.id }
@@ -158,6 +163,25 @@ fun FinanceScreen() {
                     Text(
                         "Setup", color = AccentBlue, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
                         modifier = Modifier.clickable { showSetup = true }.padding(8.dp)
+                    )
+                }
+            }
+
+            settlementMethod?.let { m ->
+                item(key = "settlement") {
+                    val statement = statements.firstOrNull { it.methodId == m.id && it.cycleStart == cycle.start }
+                    val result = Settlement.compute(m, cycle, expenses, methods, forOptions, people, statement?.billAmountPaise)
+                    val current = Settlement.cycleFor(today, statementDay)
+                    SettlementCard(
+                        method = m, cycle = cycle, result = result, statement = statement,
+                        cycleEntries = expenses.filter { it.methodId == m.id && cycle.contains(it.spentOn) },
+                        labelFor = { e -> listOfNotNull(categoryById[e.categoryId]?.name, forById[e.forId]?.name, e.note).joinToString(" · ") },
+                        isCurrent = cycle == current,
+                        onPrev = { cycle = Settlement.previous(cycle, statementDay) },
+                        onNext = if (cycle.end < current.end) ({ cycle = Settlement.next(cycle, statementDay) }) else null,
+                        onSetBill = { bill -> scope.launch { repo.setBill(m.id, cycle, bill) } },
+                        onLogDifference = { gap -> sheet = SheetState.Add(minOf(cycle.end, today), gap, m.id) },
+                        onSettled = { s -> scope.launch { repo.setSettled(m.id, cycle, s) } }
                     )
                 }
             }
@@ -229,7 +253,8 @@ fun FinanceScreen() {
             setup = setup,
             existing = existing,
             initialDay = (s as? SheetState.Add)?.day ?: today,
-            defaultMethodId = repo.lastMethodId,
+            defaultMethodId = (s as? SheetState.Add)?.methodId ?: repo.lastMethodId,
+            initialAmountPaise = (s as? SheetState.Add)?.amountPaise,
             onSave = { repo.saveExpense(it) },
             onDelete = existing?.let { e -> { sheet = null; delete(e) } },
             onDismiss = { sheet = null },

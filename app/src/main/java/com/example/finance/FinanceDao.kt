@@ -120,6 +120,12 @@ interface FinanceDao {
     @Query("SELECT hintKey FROM hint_dismissals")
     suspend fun getDismissedHints(): List<String>
 
+    @Query("SELECT * FROM statements WHERE methodId = :methodId AND cycleStart = :cycleStart LIMIT 1")
+    suspend fun getStatement(methodId: Long, cycleStart: String): StatementEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStatement(statement: StatementEntity): Long
+
     @Query("SELECT * FROM statements ORDER BY cycleStart DESC")
     fun observeStatements(): Flow<List<StatementEntity>>
 
