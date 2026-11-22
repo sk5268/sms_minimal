@@ -408,6 +408,9 @@ class StarManager(context: Context) {
     }
 }
 
+/** Launcher shortcut (res/xml/shortcuts.xml): open Finance with the quick-add sheet. */
+const val ACTION_LOG_PAYMENT = "com.example.ACTION_LOG_PAYMENT"
+
 class MainActivity : ComponentActivity() {
     private val targetSenderState = mutableStateOf<String?>(null)
     private val targetThreadIdState = mutableLongStateOf(-1L)
@@ -451,6 +454,10 @@ class MainActivity : ComponentActivity() {
 
     private fun applyNotificationIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == ACTION_LOG_PAYMENT) {
+            com.example.finance.FinanceLaunch.requestQuickAdd()
+            return
+        }
         var sender: String? = intent.getStringExtra(SmsReceiver.EXTRA_SENDER_NUMBER)
         var threadId: Long = intent.getLongExtra(SmsReceiver.EXTRA_THREAD_ID, -1L)
         var initialText: String? = intent.getStringExtra(Intent.EXTRA_TEXT)
@@ -600,6 +607,10 @@ fun SMSAppScreen(
     var starredMessages by remember { mutableStateOf<List<Pair<SmsMessage, String>>>(emptyList()) }
     var refreshCounter by remember { mutableIntStateOf(0) }
     var activeTab by rememberSaveable { mutableStateOf("INBOX") } // INBOX, ARCHIVE, or FINANCE
+
+    // "Log payment" (launcher shortcut, daily reminder) jumps to the Finance tab, which opens the sheet.
+    val quickAddRequest by com.example.finance.FinanceLaunch.quickAdd.collectAsState()
+    LaunchedEffect(quickAddRequest) { if (quickAddRequest != null) activeTab = "FINANCE" }
 
     val financePrefs = remember { FinancePrefs(context) }
     var cycleDate by remember { mutableStateOf(financePrefs.getCycleDate()) }

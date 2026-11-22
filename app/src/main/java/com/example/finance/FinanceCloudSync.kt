@@ -32,8 +32,11 @@ object FinanceCloudSync {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    /** Signed in to the cloud? False (not a crash) when Firebase is unavailable, e.g. in tests. */
+    private fun signedIn(): Boolean = runCatching { CloudAuth.signedInUser() != null }.getOrDefault(false)
+
     fun push(context: Context, expenseId: String) {
-        if (CloudAuth.signedInUser() == null) return
+        if (!signedIn()) return
         val appContext = context.applicationContext
         scope.launch {
             try {
@@ -51,7 +54,7 @@ object FinanceCloudSync {
 
     /** Full upload; runs after the SMS bulk sync. Also purges the v1 `debits` collection once. */
     suspend fun syncAll(context: Context): Int {
-        if (CloudAuth.signedInUser() == null) return 0
+        if (!signedIn()) return 0
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val db = FirebaseFirestore.getInstance()
@@ -81,7 +84,7 @@ object FinanceCloudSync {
 
     /** Hard-deletes every expense doc (and any v1 debit doc) and stamps `resetAt`. Blocking. */
     fun wipe(context: Context): Boolean {
-        if (CloudAuth.signedInUser() == null) return true
+        if (!signedIn()) return true
         return try {
             val db = FirebaseFirestore.getInstance()
             deleteCollection(db, COLLECTION)

@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Update
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -58,6 +59,15 @@ interface FinanceDao {
     @Insert
     suspend fun insertVehicle(vehicle: VehicleEntity): Long
 
+    @Update suspend fun updatePerson(person: PersonEntity)
+    @Update suspend fun updateForOption(option: ForOptionEntity)
+    @Update suspend fun updateCategory(category: CategoryEntity)
+    @Update suspend fun updateMethod(method: PaymentMethodEntity)
+    @Update suspend fun updateVehicle(vehicle: VehicleEntity)
+
+    @Query("UPDATE payment_methods SET isSettlementCard = (id = :methodId)")
+    suspend fun setSettlementCard(methodId: Long)
+
     // --- Expenses --------------------------------------------------------------------------
 
     @Query("SELECT * FROM expenses WHERE deletedAt IS NULL ORDER BY spentOn DESC, createdAt DESC")
@@ -75,6 +85,17 @@ interface FinanceDao {
 
     @Query("UPDATE expenses SET deletedAt = :now, updatedAt = :now WHERE id = :id")
     suspend fun softDeleteExpense(id: String, now: Long)
+
+    @Query("UPDATE expenses SET deletedAt = NULL, updatedAt = :now WHERE id = :id")
+    suspend fun restoreExpense(id: String, now: Long)
+
+    /** Fuel fills for one vehicle, oldest first, for mileage maths. */
+    @Query("""
+        SELECT e.* FROM expenses e JOIN categories c ON c.id = e.categoryId
+        WHERE e.deletedAt IS NULL AND e.vehicleId = :vehicleId AND c.kind = 'FUEL'
+        ORDER BY e.spentOn, e.createdAt
+    """)
+    suspend fun fuelFills(vehicleId: Long): List<ExpenseEntity>
 
     // --- Days, statements, hints -----------------------------------------------------------
 

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="log_payment"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_log_payment">
+        <intent
+            android:action="com.example.ACTION_LOG_PAYMENT"
+            android:targetPackage="com.aosl7.smsminimal"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+</shortcuts>
