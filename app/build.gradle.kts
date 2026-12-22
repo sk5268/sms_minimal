@@ -49,9 +49,12 @@ android {
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
+      // Signature hash registered in Azure for this key; must match src/release/res/raw/msal_config.json.
+      manifestPlaceholders["msalSignatureHash"] = "92h4yvaU2buntekZFD9BtZ6sZ5g="
     }
     debug {
       signingConfig = signingConfigs.getByName("debugConfig")
+      manifestPlaceholders["msalSignatureHash"] = "8EGO+5TPQDybtTlfucka+vRUK/c="
     }
   }
   compileOptions {
@@ -101,6 +104,8 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
 
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.msal)
+  implementation(libs.androidx.work.runtime.ktx)
 
 
 

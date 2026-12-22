@@ -133,7 +133,7 @@ object FinanceCloudSync {
     /** Names are denormalised so readers need no joins. */
     private fun toDoc(e: ExpenseEntity, l: Lookups): Map<String, Any?> {
         val forOption = l.forOptions[e.forId]
-        val bearer = forOption?.let { l.people[it.personId] }
+        val bearer = l.people[e.bearerId ?: forOption?.personId]
         val method = l.methods[e.methodId]
         return mapOf(
             "schema" to SCHEMA_VERSION,

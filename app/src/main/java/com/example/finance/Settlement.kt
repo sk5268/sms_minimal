@@ -75,8 +75,8 @@ object Settlement {
         val shares = people.filterNot { it.isSelf }.map { p ->
             Share(
                 p,
-                cardPaise = onCard.filter { bearer[it.forId] == p.id }.sumOf { it.amountPaise },
-                debitPaise = onDebit.filter { bearer[it.forId] == p.id }.sumOf { it.amountPaise }
+                cardPaise = onCard.filter { it.bearer(bearer) == p.id }.sumOf { it.amountPaise },
+                debitPaise = onDebit.filter { it.bearer(bearer) == p.id }.sumOf { it.amountPaise }
             )
         }.filter { it.totalPaise > 0 }
 

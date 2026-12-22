@@ -22,7 +22,7 @@ object FinanceSummary {
         val list = expenses.filter { it.deletedAt == null && inMonth(it.spentOn, month) }
         return people.sortedWith(compareByDescending<PersonEntity> { it.isSelf }.thenBy { it.sortOrder }.thenBy { it.id })
             .map { p ->
-                val mine = list.filter { bearer[it.forId] == p.id }
+                val mine = list.filter { it.bearer(bearer) == p.id }
                 PersonTotal(p, mine.filter { it.methodId in credit }.sumOf { it.amountPaise }, mine.filter { it.methodId !in credit }.sumOf { it.amountPaise })
             }
             .filter { it.person.isSelf || it.totalPaise > 0 }
@@ -36,7 +36,7 @@ object FinanceSummary {
         val bearer = forOptions.associate { it.id to it.personId }
         val byId = categories.associateBy { it.id }
         return expenses
-            .filter { it.deletedAt == null && inMonth(it.spentOn, month) && bearer[it.forId] == personId }
+            .filter { it.deletedAt == null && inMonth(it.spentOn, month) && it.bearer(bearer) == personId }
             .groupBy { it.categoryId }
             .mapNotNull { (id, list) -> byId[id]?.let { it to list.sumOf { e -> e.amountPaise } } }
             .sortedByDescending { it.second }
@@ -53,7 +53,7 @@ object FinanceSummary {
         return (months - 1 downTo 0).map { back ->
             val m = end.minusMonths(back.toLong())
             val byPerson = live.filter { inMonth(it.spentOn, m) }
-                .groupBy { bearer[it.forId] ?: -1L }
+                .groupBy { it.bearer(bearer) ?: -1L }
                 .mapValues { (_, l) -> l.sumOf { it.amountPaise } }
             MonthStack(m, byPerson)
         }
@@ -98,7 +98,7 @@ object FinanceSummary {
     fun apply(expenses: List<ExpenseEntity>, filter: Filter, forOptions: List<ForOptionEntity>): List<ExpenseEntity> {
         val bearer = forOptions.associate { it.id to it.personId }
         return expenses.filter {
-            (filter.personId == null || bearer[it.forId] == filter.personId) &&
+            (filter.personId == null || it.bearer(bearer) == filter.personId) &&
                 (filter.methodId == null || it.methodId == filter.methodId) &&
                 (filter.categoryId == null || it.categoryId == filter.categoryId)
         }

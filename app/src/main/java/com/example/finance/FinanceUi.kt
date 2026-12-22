@@ -6,13 +6,26 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
@@ -84,6 +97,33 @@ internal fun <T> ChipRow(
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items.forEach { item -> FinChip(label(item), selected(item), accent(item)) { onPick(item) } }
         trailing?.invoke()
+    }
+}
+
+/** A value with a pen; tapping opens a dropdown. Sits on an existing line, so it costs no height. */
+@Composable
+internal fun <T> PenPicker(
+    text: String,
+    items: List<T>,
+    label: (T) -> String,
+    modifier: Modifier = Modifier,
+    onPick: (T) -> Unit
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.clickable { open = true }
+        ) {
+            FinBody(text, color = AccentBlue)
+            Icon(Icons.Filled.Edit, contentDescription = "Change", tint = AccentBlue, modifier = Modifier.size(14.dp))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.background(DarkSurfaceElevated)) {
+            items.forEach { item ->
+                DropdownMenuItem(text = { FinBody(label(item)) }, onClick = { open = false; onPick(item) })
+            }
+        }
     }
 }
 

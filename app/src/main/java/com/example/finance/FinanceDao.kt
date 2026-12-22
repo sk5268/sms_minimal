@@ -44,6 +44,9 @@ interface FinanceDao {
     @Query("SELECT * FROM vehicles ORDER BY id")
     suspend fun getVehicles(): List<VehicleEntity>
 
+    @Query("SELECT * FROM vehicles WHERE id = :id")
+    suspend fun getVehicle(id: Long): VehicleEntity?
+
     @Insert
     suspend fun insertPerson(person: PersonEntity): Long
 
@@ -97,7 +100,7 @@ interface FinanceDao {
     """)
     suspend fun fuelFills(vehicleId: Long): List<ExpenseEntity>
 
-    // --- Days, statements, hints -----------------------------------------------------------
+    // --- Days, statements -----------------------------------------------------------------
 
     @Query("SELECT * FROM day_status")
     fun observeDayStatus(): Flow<List<DayStatusEntity>>
@@ -114,12 +117,6 @@ interface FinanceDao {
     @Query("SELECT * FROM expenses WHERE deletedAt IS NULL AND spentOn >= :from")
     suspend fun expensesSince(from: String): List<ExpenseEntity>
 
-    @Query("SELECT hintKey FROM hint_dismissals")
-    fun observeDismissedHints(): Flow<List<String>>
-
-    @Query("SELECT hintKey FROM hint_dismissals")
-    suspend fun getDismissedHints(): List<String>
-
     @Query("SELECT * FROM statements WHERE methodId = :methodId AND cycleStart = :cycleStart LIMIT 1")
     suspend fun getStatement(methodId: Long, cycleStart: String): StatementEntity?
 
@@ -129,8 +126,50 @@ interface FinanceDao {
     @Query("SELECT * FROM statements ORDER BY cycleStart DESC")
     fun observeStatements(): Flow<List<StatementEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun dismissHint(dismissal: HintDismissalEntity)
+    // --- Bank debits -------------------------------------------------------------------------
+
+    @Query("SELECT * FROM bank_debits WHERE status = 'NEW' ORDER BY occurredAt DESC")
+    fun observePendingDebits(): Flow<List<BankDebitEntity>>
+
+    @Query("SELECT * FROM bank_debits WHERE status = 'NEW' ORDER BY occurredAt DESC")
+    suspend fun pendingDebits(): List<BankDebitEntity>
+
+    @Query("SELECT id FROM bank_debits")
+    suspend fun debitIds(): List<String>
+
+    @Query("SELECT * FROM bank_debits WHERE id = :id LIMIT 1")
+    suspend fun getDebit(id: String): BankDebitEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertDebits(debits: List<BankDebitEntity>)
+
+    @Update suspend fun updateDebit(debit: BankDebitEntity)
+
+    @Query("SELECT expenseId FROM bank_debits WHERE status = 'SORTED' AND expenseId IS NOT NULL")
+    suspend fun linkedExpenseIds(): List<String>
+
+    /** A deleted payment's debit goes back in the queue; it keeps the link so Undo can restore both. */
+    @Query("UPDATE bank_debits SET status = 'NEW' WHERE expenseId = :expenseId AND status = 'SORTED'")
+    suspend fun requeueDebit(expenseId: String)
+
+    @Query("UPDATE bank_debits SET status = 'SORTED' WHERE expenseId = :expenseId AND status = 'NEW'")
+    suspend fun relinkDebit(expenseId: String)
+
+    @Query("SELECT * FROM merchant_rules")
+    fun observeMerchantRules(): Flow<List<MerchantRuleEntity>>
+
+    @Query("SELECT * FROM merchant_rules")
+    suspend fun getMerchantRules(): List<MerchantRuleEntity>
+
+    @Upsert suspend fun upsertMerchantRule(rule: MerchantRuleEntity)
+
+    @Query("DELETE FROM merchant_rules WHERE merchant = :merchant")
+    suspend fun deleteMerchantRule(merchant: String)
+
+    @Query("SELECT * FROM source_methods")
+    fun observeSourceMethods(): Flow<List<SourceMethodEntity>>
+
+    @Upsert suspend fun upsertSourceMethod(link: SourceMethodEntity)
 
     // --- Reset -----------------------------------------------------------------------------
 
@@ -138,6 +177,9 @@ interface FinanceDao {
     @Query("DELETE FROM day_status") suspend fun clearDayStatus()
     @Query("DELETE FROM statements") suspend fun clearStatements()
     @Query("DELETE FROM hint_dismissals") suspend fun clearHintDismissals()
+    @Query("DELETE FROM bank_debits") suspend fun clearDebits()
+    @Query("DELETE FROM merchant_rules") suspend fun clearMerchantRules()
+    @Query("DELETE FROM source_methods") suspend fun clearSourceMethods()
     @Query("DELETE FROM vehicles") suspend fun clearVehicles()
     @Query("DELETE FROM for_options") suspend fun clearForOptions()
     @Query("DELETE FROM categories") suspend fun clearCategories()
@@ -151,7 +193,10 @@ interface FinanceDao {
         clearDayStatus()
         clearStatements()
         clearHintDismissals()
+        clearDebits()
         if (includeSetup) {
+            clearMerchantRules()
+            clearSourceMethods()
             clearVehicles()
             clearForOptions()
             clearCategories()

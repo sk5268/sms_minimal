@@ -94,9 +94,9 @@ fun SetupScreen(
             item {
                 SetupSection(
                     title = "For",
-                    hint = "What you pick when logging. Each one is borne by a person.",
+                    hint = "Who a purchase is for. Who pays is picked on each payment.",
                     rows = forOptions.map {
-                        SetupRow(it.name, "borne by ${personName[it.personId] ?: "?"}", it.archived, Color(it.colorArgb)) { editing = Editing.For(it) }
+                        SetupRow(it.name, "belongs to ${personName[it.personId] ?: "?"}", it.archived, Color(it.colorArgb)) { editing = Editing.For(it) }
                     },
                     onAdd = { editing = Editing.For(null) }
                 )
@@ -136,6 +136,7 @@ fun SetupScreen(
                     onAdd = { editing = Editing.Vehicle(null) }
                 )
             }
+            item { OutlookSection() }
             item { ReminderSection() }
             item { Spacer(Modifier.height(32.dp)) }
         }
@@ -275,7 +276,7 @@ private fun EditDialog(editing: Editing, repo: FinanceRepository, people: List<P
                 )
                 when (editing) {
                     is Editing.For, is Editing.Vehicle -> {
-                        FinLabel(if (editing is Editing.For) "Borne by" else "Owned by")
+                        FinLabel(if (editing is Editing.For) "Belongs to (picks their vehicle)" else "Owned by")
                         ChipRow(people, { it.id == personId }, { it.name }) { personId = it.id }
                     }
                     is Editing.Category -> {

@@ -2,6 +2,7 @@ package com.example.finance
 
 import android.content.Context
 import com.example.FinancePrefs
+import com.example.bike.BikeWidgets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
@@ -59,10 +60,11 @@ data class ExpenseDraft(
     val categoryId: Long?,
     val vehicleId: Long? = null,
     val tripKmText: String = "",
+    /** Fuel only: the odometer reading at this refuel. Trip km is worked out from it when left blank. */
+    val odometerText: String = "",
     val note: String = "",
-    val hintKey: String? = null,
-    /** Sender of the hint this came from; remembered so the next hint from it preselects the method. */
-    val hintSender: String? = null
+    /** Null means yourself. */
+    val bearerId: Long? = null
 ) {
     /** Returns an error message for the first problem, or null when the draft can be saved. */
     fun validate(): String? = when {
@@ -71,6 +73,7 @@ data class ExpenseDraft(
         forId == null -> "Pick who it was for"
         categoryId == null -> "Pick what it was"
         tripKmText.isNotBlank() && parseNumber(tripKmText) == null -> "Trip km is not a number"
+        odometerText.isNotBlank() && parseNumber(odometerText) == null -> "Odometer is not a number"
         else -> null
     }
 
@@ -90,6 +93,7 @@ data class ExpenseDraft(
 class FinanceRepository private constructor(private val context: Context) {
     private val dao = FinanceDatabase.getInstance(context).financeDao()
     private val seedLock = Mutex()
+    private val sortLock = Mutex()
 
     private suspend fun ensureSeeded() = seedLock.withLock {
         FinanceSeeds.seedIfEmpty(dao, FinancePrefs(context).getCycleDate())
@@ -113,8 +117,21 @@ class FinanceRepository private constructor(private val context: Context) {
 
     suspend fun getExpense(id: String): ExpenseEntity? = withContext(Dispatchers.IO) { dao.getExpense(id) }
 
-    /** Saves a new or edited expense and mirrors it to the cloud. Call [ExpenseDraft.validate] first. */
+    /**
+     * Saves a new or edited expense and mirrors it to the cloud. Call [ExpenseDraft.validate] first.
+     * A new hand-logged payment claims a waiting bank debit of the same amount and day.
+     */
     suspend fun saveExpense(draft: ExpenseDraft): String = withContext(Dispatchers.IO) {
+        val id = write(draft)
+        if (draft.id == null) {
+            val amount = ExpenseDraft.parsePaise(draft.amountText)
+            dao.pendingDebits().lastOrNull { it.amountPaise == amount && it.spentOn == draft.spentOn }
+                ?.let { dao.updateDebit(it.copy(status = DebitStatus.SORTED, expenseId = id)) }
+        }
+        id
+    }
+
+    private suspend fun write(draft: ExpenseDraft): String {
         require(draft.validate() == null) { draft.validate()!! }
         val amount = ExpenseDraft.parsePaise(draft.amountText)!!
         val category = dao.getCategories().firstOrNull { it.id == draft.categoryId }
@@ -122,7 +139,14 @@ class FinanceRepository private constructor(private val context: Context) {
         val isFuel = category?.kind == CategoryKind.FUEL
         val price = if (isFuel) Fuel.pricePerLitre(context) else null
         val existing = draft.id?.let { dao.getExpense(it) }
+        val vehicle = if (usesVehicle) draft.vehicleId?.let { dao.getVehicle(it) } else null
+        val odometer = if (isFuel) ExpenseDraft.parseNumber(draft.odometerText) else null
+        // A typed trip wins; otherwise the trip is how far the odometer moved since the vehicle's last reading.
+        val trip = if (isFuel) {
+            ExpenseDraft.parseNumber(draft.tripKmText) ?: Bike.tripKm(odometer, vehicle?.odometerKm)
+        } else null
         val now = System.currentTimeMillis()
+        val self = dao.getPeople().firstOrNull { it.isSelf }?.id
         val expense = ExpenseEntity(
             id = existing?.id ?: UUID.randomUUID().toString(),
             amountPaise = amount,
@@ -131,32 +155,95 @@ class FinanceRepository private constructor(private val context: Context) {
             forId = draft.forId!!,
             categoryId = draft.categoryId!!,
             vehicleId = if (usesVehicle) draft.vehicleId else null,
-            tripKm = if (isFuel) ExpenseDraft.parseNumber(draft.tripKmText) else null,
+            tripKm = trip,
             litres = price?.let { Fuel.litres(amount, it) },
             pricePerLitre = price,
+            odometerKm = odometer,
             note = draft.note.trim().ifBlank { null },
-            hintKey = existing?.hintKey ?: draft.hintKey,
+            hintKey = existing?.hintKey,
             createdAt = existing?.createdAt ?: now,
-            updatedAt = now
+            updatedAt = now,
+            bearerId = draft.bearerId ?: self
         )
         dao.upsertExpense(expense)
         lastMethodId = expense.methodId
-        draft.hintSender?.let { prefs.edit().putLong("hint_method_$it", expense.methodId).apply() }
+        if (vehicle != null && odometer != null && odometer > (vehicle.odometerKm ?: 0.0)) {
+            dao.updateVehicle(vehicle.copy(odometerKm = odometer))   // never lowered by editing an old fill
+        }
+        if (isFuel) {
+            expense.vehicleId?.let { lastFuelVehicleId = it }
+            BikeWidgets.refresh(context)
+        }
         FinanceCloudSync.push(context, expense.id)
-        expense.id
+        return expense.id
     }
 
-    /** The method last used for a hint from this sender, if any. */
-    fun methodForSender(sender: String): Long? = prefs.getLong("hint_method_$sender", -1L).takeIf { it > 0 }
+    // --- Bank debits (docs/finance-sorting-plan.md) --------------------------------------------
 
-    // --- Days and hints (plan §6, §7) ---------------------------------------------------------
+    fun observePendingDebits(): Flow<List<BankDebitEntity>> = dao.observePendingDebits()
+    fun observeMerchantRules(): Flow<List<MerchantRuleEntity>> = dao.observeMerchantRules()
+    fun observeSourceMethods(): Flow<List<SourceMethodEntity>> = dao.observeSourceMethods()
+
+    suspend fun pendingCount(): Int = io { dao.pendingDebits().size }
+    suspend fun knownDebitIds(): Set<String> = io { dao.debitIds().toSet() }
+
+    suspend fun addDebits(incoming: List<BankDebitEntity>) = io {
+        if (incoming.isEmpty()) return@io
+        val known = dao.debitIds().toSet()
+        val fresh = incoming.filter { it.id !in known }
+        dao.insertDebits(
+            DebitQueue.classify(
+                fresh, dao.getMerchantRules(),
+                dao.allExpensesIncludingDeleted(), dao.linkedExpenseIds().toSet()
+            )
+        )
+    }
+
+    /**
+     * Turns a waiting debit into a payment. Amount and day come from the bank; [draft] supplies the
+     * rest. Remembers the choice for the merchant and the card. Returns the expense id, or null if
+     * the debit was no longer waiting (a double tap).
+     */
+    suspend fun sortDebit(debitId: String, draft: ExpenseDraft): String? = sortLock.withLock {
+        io {
+            val debit = dao.getDebit(debitId)?.takeIf { it.status == DebitStatus.NEW } ?: return@io null
+            val id = write(draft.copy(id = null, amountText = paiseToInput(debit.amountPaise), spentOn = debit.spentOn))
+            dao.updateDebit(debit.copy(status = DebitStatus.SORTED, expenseId = id))
+            dao.upsertSourceMethod(SourceMethodEntity(debit.source, draft.methodId!!))
+            DebitQueue.merchantKey(debit.payee)?.let {
+                dao.upsertMerchantRule(MerchantRuleEntity(it, draft.forId, draft.categoryId, bearerId = draft.bearerId))
+            }
+            id
+        }
+    }
+
+    /** With [always], this merchant's debits skip the queue from now on, including ones waiting. */
+    suspend fun markNotSpend(debitId: String, always: Boolean): List<String> = io {
+        val debit = dao.getDebit(debitId) ?: return@io emptyList()
+        val merchant = DebitQueue.merchantKey(debit.payee)
+        val hit = if (always && merchant != null) {
+            dao.upsertMerchantRule(MerchantRuleEntity(merchant, notSpend = true))
+            dao.pendingDebits().filter { DebitQueue.merchantKey(it.payee) == merchant }
+        } else listOf(debit)
+        hit.forEach { dao.updateDebit(it.copy(status = DebitStatus.NOT_SPEND)) }
+        hit.map { it.id }
+    }
+
+    suspend fun undoNotSpend(debitIds: List<String>) = io {
+        debitIds.mapNotNull { dao.getDebit(it) }.forEach { debit ->
+            dao.updateDebit(debit.copy(status = DebitStatus.NEW))
+            DebitQueue.merchantKey(debit.payee)?.let { merchant ->
+                if (dao.getMerchantRules().any { it.merchant == merchant && it.notSpend }) dao.deleteMerchantRule(merchant)
+            }
+        }
+    }
+
+    // --- Days (plan §6) -------------------------------------------------------------------------
 
     fun observeDayStatus(): Flow<List<DayStatusEntity>> = dao.observeDayStatus()
-    fun observeDismissedHints(): Flow<List<String>> = dao.observeDismissedHints()
 
     suspend fun closeDay(day: String, state: String = DayState.CLOSED_DONE) = io { dao.setDayStatus(DayStatusEntity(day, state)) }
     suspend fun reopenDay(day: String) = io { dao.reopenDay(day) }
-    suspend fun dismissHint(key: String) = io { dao.dismissHint(HintDismissalEntity(key)) }
 
     suspend fun openDays(today: String, firstDay: String): List<String> = io {
         val from = FinanceDates.shift(today, -(DayPlanner.CATCH_UP_DAYS - 1).toLong())
@@ -166,17 +253,6 @@ class FinanceRepository private constructor(private val context: Context) {
             daysWithEntries = dao.expensesSince(from).map { it.spentOn }.toSet(),
             firstDay = firstDay
         )
-    }
-
-    /** Raw SMS hints per day (not yet filtered against expenses or dismissals). */
-    suspend fun rawHints(days: List<String>): Map<String, List<SmsHints.Hint>> = io { SmsHints.forDays(context, days) }
-
-    suspend fun visibleHints(days: List<String>): Map<String, List<SmsHints.Hint>> = io {
-        if (days.isEmpty()) return@io emptyMap()
-        val raw = SmsHints.forDays(context, days)
-        val expenses = dao.expensesSince(days.min()).groupBy { it.spentOn }
-        val dismissed = dao.getDismissedHints().toSet()
-        raw.mapValues { (day, hints) -> SmsHints.visible(hints, expenses[day].orEmpty(), dismissed) }
     }
 
     // --- Settlement (plan §8) -----------------------------------------------------------------
@@ -196,11 +272,13 @@ class FinanceRepository private constructor(private val context: Context) {
 
     suspend fun deleteExpense(id: String) = withContext(Dispatchers.IO) {
         dao.softDeleteExpense(id, System.currentTimeMillis())
+        dao.requeueDebit(id)
         FinanceCloudSync.push(context, id)
     }
 
     suspend fun restoreExpense(id: String) = withContext(Dispatchers.IO) {
         dao.restoreExpense(id, System.currentTimeMillis())
+        dao.relinkDebit(id)
         FinanceCloudSync.push(context, id)
     }
 
@@ -209,6 +287,73 @@ class FinanceRepository private constructor(private val context: Context) {
             Fuel.Fill(FinanceDates.startOfDay(it.spentOn), it.amountPaise, it.litres, it.tripKm)
         }
         Fuel.stats(fills, monthStart, monthEnd)
+    }
+
+    // --- Bike tab & the Add Fuel widget ----------------------------------------------------------
+
+    /** What a one-field fuel entry fills in for you, so the widget needs only amount and odometer. */
+    data class QuickFuelDefaults(
+        val vehicle: VehicleEntity,
+        val methodId: Long,
+        val forId: Long,
+        val categoryId: Long,
+        /** Litres of the fill before this one: the fuel the next trip reading was burned on. */
+        val previousLitres: Double?,
+        val pricePerLitre: Double
+    )
+
+    sealed interface QuickFuelResult {
+        data class Saved(val vehicleName: String, val litres: Double, val tripKm: Double?, val kmPerLitre: Double?) : QuickFuelResult
+        data class Failed(val message: String) : QuickFuelResult
+    }
+
+    private var lastFuelVehicleId: Long?
+        get() = prefs.getLong("last_fuel_vehicle_id", -1L).takeIf { it > 0 }
+        set(value) { prefs.edit().putLong("last_fuel_vehicle_id", value ?: -1L).apply() }
+
+    /**
+     * The vehicle you last filled (else the first one), the Fuel category, the method you used last, and the
+     * For option of the vehicle's owner. Null while setup lacks any of them.
+     */
+    suspend fun quickFuelDefaults(): QuickFuelDefaults? = io {
+        ensureSeeded()
+        val vehicles = dao.getVehicles().filterNot { it.archived }
+        val vehicle = vehicles.firstOrNull { it.id == lastFuelVehicleId } ?: vehicles.firstOrNull() ?: return@io null
+        val category = dao.getCategories().firstOrNull { it.kind == CategoryKind.FUEL && !it.archived } ?: return@io null
+        val methods = dao.getMethods().filterNot { it.archived }
+        val method = methods.firstOrNull { it.id == lastMethodId } ?: methods.firstOrNull() ?: return@io null
+        val options = dao.getForOptions().filterNot { it.archived }
+        val forOption = options.firstOrNull { it.personId == vehicle.ownerPersonId } ?: options.firstOrNull() ?: return@io null
+        QuickFuelDefaults(
+            vehicle, method.id, forOption.id, category.id,
+            previousLitres = dao.fuelFills(vehicle.id).lastOrNull()?.litres,
+            pricePerLitre = Fuel.pricePerLitre(context)
+        )
+    }
+
+    /** Logs a fuel payment for today with [quickFuelDefaults]. The odometer is optional. */
+    suspend fun saveQuickFuel(amountText: String, odometerText: String): QuickFuelResult = io {
+        val d = quickFuelDefaults()
+            ?: return@io QuickFuelResult.Failed("Add a vehicle and a Fuel category in Finance setup first")
+        val odometer = ExpenseDraft.parseNumber(odometerText)
+        Bike.odometerError(odometer, d.vehicle.odometerKm)?.let { return@io QuickFuelResult.Failed(it) }
+        val draft = ExpenseDraft(
+            amountText = amountText, spentOn = FinanceDates.today(), methodId = d.methodId, forId = d.forId,
+            categoryId = d.categoryId, vehicleId = d.vehicle.id, odometerText = odometerText
+        )
+        draft.validate()?.let { return@io QuickFuelResult.Failed(it) }
+        saveExpense(draft)
+        val litres = Fuel.litres(ExpenseDraft.parsePaise(amountText)!!, d.pricePerLitre)
+        val trip = Bike.tripKm(odometer, d.vehicle.odometerKm)
+        QuickFuelResult.Saved(d.vehicle.name, litres, trip, Bike.kmPerLitre(trip, d.previousLitres))
+    }
+
+    suspend fun getVehicles(): List<VehicleEntity> = io { dao.getVehicles() }
+
+    /** Saves service fields edited on the Bike tab and refreshes the home-screen widgets. */
+    suspend fun saveVehicleService(v: VehicleEntity) = io {
+        dao.updateVehicle(v)
+        BikeWidgets.refresh(context)
     }
 
     // --- Setup editing. Items in use are archived, never deleted, so old entries keep their labels.
@@ -260,6 +405,7 @@ class FinanceRepository private constructor(private val context: Context) {
      */
     suspend fun resetAll(includeSetup: Boolean): Boolean = withContext(Dispatchers.IO) {
         dao.resetAll(includeSetup)
+        OutlookSync.restartQueue(context)
         ensureSeeded()
         FinanceCloudSync.wipe(context)
     }

@@ -1,0 +1,10 @@
+{
+  "client_id": "ace7e133-43a1-47e6-8145-d2365a484bdd",
+  "redirect_uri": "msauth://com.aosl7.smsminimal/8EGO%2B5TPQDybtTlfucka%2BvRUK%2Fc%3D",
+  "authorization_user_agent": "DEFAULT",
+  "account_mode": "SINGLE",
+  "broker_redirect_uri_registered": false,
+  "authorities": [
+    { "type": "AAD", "audience": { "type": "PersonalMicrosoftAccount" } }
+  ]
+}

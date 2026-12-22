@@ -39,7 +39,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,6 +72,12 @@ object FinanceLaunch {
 
     fun requestQuickAdd(day: String = FinanceDates.today()) { _quickAdd.value = day }
     fun consume() { _quickAdd.value = null }
+
+    private val _sort = MutableStateFlow(false)
+    val sort: StateFlow<Boolean> = _sort
+
+    fun requestSort() { _sort.value = true }
+    fun consumeSort() { _sort.value = false }
 }
 
 /** The sheet is either closed, adding (for a day), or editing one expense. */
@@ -103,8 +108,8 @@ fun FinanceScreen() {
     val setup = FinanceSetup.of(people, forOptions, categories, methods, vehicles)
 
     val dayStatus by repo.observeDayStatus().collectAsState(initial = emptyList())
-    val dismissed by repo.observeDismissedHints().collectAsState(initial = emptyList())
-    val rawHints = remember { mutableStateMapOf<String, List<SmsHints.Hint>>() }
+    val pendingDebits by repo.observePendingDebits().collectAsState(initial = emptyList())
+    var showSorter by remember { mutableStateOf(false) }
     var openDays by remember { mutableStateOf<List<String>>(emptyList()) }
 
     var sheet by remember { mutableStateOf<SheetState?>(null) }
@@ -127,18 +132,18 @@ fun FinanceScreen() {
         }
     }
 
+    // The queue is observed, so a sync only has to run.
+    LaunchedEffect(Unit) { OutlookSync.sync(context) }
+
+    val sortRequested by FinanceLaunch.sort.collectAsState()
+    LaunchedEffect(sortRequested) {
+        if (sortRequested) { showSorter = true; FinanceLaunch.consumeSort() }
+    }
+
     // Recompute open days whenever the ledger or day status changes while the sheet is up.
     LaunchedEffect(sheet != null, expenses, dayStatus) {
-        if (sheet != null) {
-            openDays = repo.openDays(FinanceDates.today(), DailyNudge.firstDay(context))
-            openDays.filter { it !in rawHints }.takeIf { it.isNotEmpty() }?.let { rawHints.putAll(repo.rawHints(it)) }
-        } else {
-            rawHints.clear()
-        }
+        if (sheet != null) openDays = repo.openDays(FinanceDates.today(), DailyNudge.firstDay(context))
     }
-    val dismissedSet = dismissed.toSet()
-    val expensesByDay = expenses.groupBy { it.spentOn }
-    fun hintsFor(day: String) = SmsHints.visible(rawHints[day].orEmpty(), expensesByDay[day].orEmpty(), dismissedSet)
 
     val statements by repo.observeStatements().collectAsState(initial = emptyList())
     val settlementMethod = methods.firstOrNull { it.isSettlementCard && !it.archived && it.type == MethodType.CREDIT }
@@ -177,6 +182,9 @@ fun FinanceScreen() {
                     onPrev = { month = month.minusMonths(1) }, onNext = { month = month.plusMonths(1) },
                     onSetup = { showSetup = true }
                 )
+            }
+            if (pendingDebits.isNotEmpty()) {
+                item(key = "to_sort") { ToSortCard(pendingDebits) { showSorter = true } }
             }
             item(key = "totals") {
                 PersonTotals(
@@ -301,18 +309,20 @@ fun FinanceScreen() {
             onSave = { repo.saveExpense(it) },
             onDelete = existing?.let { e -> { sheet = null; delete(e) } },
             onDismiss = { sheet = null },
-            hintsFor = ::hintsFor,
             openDays = openDays,
-            onDayShown = { d -> if (d !in rawHints) scope.launch { rawHints.putAll(repo.rawHints(listOf(d))) } },
-            onDismissHint = { k -> scope.launch { repo.dismissHint(k) } },
             onCloseDay = { d ->
                 scope.launch {
                     repo.closeDay(d)
                     if (d == FinanceDates.today()) DailyNudge.cancelNotification(context)
                 }
             },
-            methodForSender = repo::methodForSender
+            onAddFor = { name, personId -> repo.addForOption(name, personId) },
+            onAddCategory = { name, kind -> repo.addCategory(name, kind) }
         )
+    }
+
+    if (showSorter) {
+        SorterScreen(repo, setup, onClose = { showSorter = false })
     }
 
     if (showSetup) {

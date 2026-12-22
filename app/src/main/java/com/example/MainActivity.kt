@@ -96,6 +96,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import kotlin.math.roundToInt
 import com.example.ui.theme.*
+import com.example.cards.CardsScreen
 import com.example.finance.FinanceScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -410,11 +411,19 @@ class StarManager(context: Context) {
 
 /** Launcher shortcut (res/xml/shortcuts.xml): open Finance with the quick-add sheet. */
 const val ACTION_LOG_PAYMENT = "com.example.ACTION_LOG_PAYMENT"
+const val ACTION_OPEN_BIKE = "com.example.ACTION_OPEN_BIKE"
+const val ACTION_SORT_PAYMENTS = "com.example.ACTION_SORT_PAYMENTS"
 
 class MainActivity : ComponentActivity() {
     private val targetSenderState = mutableStateOf<String?>(null)
     private val targetThreadIdState = mutableLongStateOf(-1L)
     private val targetInitialTextState = mutableStateOf<String?>(null)
+    private val openTick = mutableIntStateOf(0)
+
+    override fun onStart() {
+        super.onStart()
+        openTick.intValue++
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -428,6 +437,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
+                    com.example.finance.SortPopup(openTick.intValue, enabled = targetSenderState.value == null)
                     SMSAppScreen(
                         targetSender = targetSenderState.value,
                         targetThreadId = targetThreadIdState.longValue,
@@ -455,6 +465,19 @@ class MainActivity : ComponentActivity() {
 
     private fun applyNotificationIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == ACTION_SORT_PAYMENTS) {
+            com.example.finance.FinanceLaunch.requestSort()
+            // The full sorter opens already, so no pop-up on top of it.
+            com.example.finance.SortPopupGate.skipNext = true
+            // Handled once: a recreated activity must not reopen the sorter.
+            intent.action = null
+            return
+        }
+        if (intent.action == ACTION_OPEN_BIKE) {
+            com.example.bike.BikeLaunch.requestOpen()
+            intent.action = null   // handled once: a recreated activity must not jump to the tab again
+            return
+        }
         if (intent.action == ACTION_LOG_PAYMENT) {
             val day = intent.getStringExtra(com.example.finance.DailyNudge.EXTRA_DAY)
             if (day != null) com.example.finance.FinanceLaunch.requestQuickAdd(day) else com.example.finance.FinanceLaunch.requestQuickAdd()
@@ -609,11 +632,16 @@ fun SMSAppScreen(
     var activeMessages by remember { mutableStateOf<List<SmsMessage>>(emptyList()) }
     var starredMessages by remember { mutableStateOf<List<Pair<SmsMessage, String>>>(emptyList()) }
     var refreshCounter by remember { mutableIntStateOf(0) }
-    var activeTab by rememberSaveable { mutableStateOf("INBOX") } // INBOX, ARCHIVE, or FINANCE
+    var activeTab by rememberSaveable { mutableStateOf("INBOX") } // INBOX, ARCHIVE, FINANCE, CARDS or BIKE
 
     // "Log payment" (launcher shortcut, daily reminder) jumps to the Finance tab, which opens the sheet.
     val quickAddRequest by com.example.finance.FinanceLaunch.quickAdd.collectAsState()
     LaunchedEffect(quickAddRequest) { if (quickAddRequest != null) activeTab = "FINANCE" }
+    val sortRequest by com.example.finance.FinanceLaunch.sort.collectAsState()
+    LaunchedEffect(sortRequest) { if (sortRequest) activeTab = "FINANCE" }
+    // The home-screen fuel widgets open the Bike tab.
+    val bikeRequest by com.example.bike.BikeLaunch.open.collectAsState()
+    LaunchedEffect(bikeRequest) { if (bikeRequest) { activeTab = "BIKE"; com.example.bike.BikeLaunch.consume() } }
 
     val financePrefs = remember { FinancePrefs(context) }
     var cycleDate by remember { mutableStateOf(financePrefs.getCycleDate()) }
@@ -755,6 +783,8 @@ fun SMSAppScreen(
         if (permissionsGranted) {
             withContext(Dispatchers.IO) {
                 deleteManager.cleanUpExpired(context)
+                InboxLifecycle.startedAt(context)
+                InboxLifecycle.purgeIfNewCycle(context)
                 val dbThreads = queryAllThreads(context, archivedIds, unarchivedIds, deletedIds, deletedMessages)
                 withContext(Dispatchers.Main) {
                     threads = dbThreads
@@ -1231,8 +1261,10 @@ fun MainThreadsScreen(
     val pagerState = rememberPagerState(initialPage = when (activeTab) {
         "INBOX" -> 0
         "ARCHIVE" -> 1
-        else -> 2
-    }) { 3 }
+        "FINANCE" -> 2
+        "CARDS" -> 3
+        else -> 4
+    }) { 5 }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -1243,7 +1275,9 @@ fun MainThreadsScreen(
             val tab = when (settledPage) {
                 0 -> "INBOX"
                 1 -> "ARCHIVE"
-                else -> "FINANCE"
+                2 -> "FINANCE"
+                3 -> "CARDS"
+                else -> "BIKE"
             }
             if (tab != activeTab) {
                 onTabChange(tab)
@@ -1256,7 +1290,9 @@ fun MainThreadsScreen(
         val targetPage = when (activeTab) {
             "INBOX" -> 0
             "ARCHIVE" -> 1
-            else -> 2
+            "FINANCE" -> 2
+            "CARDS" -> 3
+            else -> 4
         }
         if (pagerState.currentPage != targetPage && pagerState.targetPage != targetPage) {
             pagerState.animateScrollToPage(
@@ -1290,7 +1326,7 @@ fun MainThreadsScreen(
                     val fraction = pagerState.currentPage + pagerState.currentPageOffsetFraction
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.333f)
+                            .fillMaxWidth(0.25f)
                             .height(38.dp)
                             .align(Alignment.CenterStart)
                             .graphicsLayer {
@@ -1308,7 +1344,7 @@ fun MainThreadsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        listOf("INBOX", "ARCHIVE", "FINANCE").forEachIndexed { index, tab ->
+                        listOf("INBOX", "ARCHIVE", "FINANCE", "CARDS", "BIKE").forEachIndexed { index, tab ->
                             val selected = (pagerState.targetPage == index)
                             Box(
                                 modifier = Modifier
@@ -1337,6 +1373,8 @@ fun MainThreadsScreen(
                                     val text = when (tab) {
                                         "INBOX" -> "INBOX"
                                         "ARCHIVE" -> "ARCHIVES"
+                                        "CARDS" -> "CARDS"
+                                        "BIKE" -> "BIKE"
                                         else -> "FINANCE"
                                     }
                                     Text(
@@ -1496,14 +1534,22 @@ fun MainThreadsScreen(
             ) { page ->
                 if (page == 2) {
                     FinanceScreen()
+                } else if (page == 3) {
+                    CardsScreen()
+                } else if (page == 4) {
+                    com.example.bike.BikeScreen()
                 } else {
-                    val listThreads = if (page == 0) {
-                        threads.filter { !it.isArchived }
-                    } else {
-                        threads.filter { it.isArchived }
-                    }
+                    val now = System.currentTimeMillis()
+                    val byStage = if (page == 0) {
+                        threads.filter { !it.isArchived }.groupBy { InboxLifecycle.stage(it.timestamp, it.unreadCount > 0, now) }
+                    } else emptyMap()
+                    val listThreads = if (page == 0) byStage[InboxLifecycle.Stage.INBOX].orEmpty() else threads.filter { it.isArchived }
+                    val hiddenThreads = byStage[InboxLifecycle.Stage.HIDDEN].orEmpty()
+                    val deletedThreads = byStage[InboxLifecycle.Stage.DELETED].orEmpty()
+                    var hiddenOpen by rememberSaveable { mutableStateOf(false) }
+                    var deletedOpen by rememberSaveable { mutableStateOf(false) }
 
-                    if (listThreads.isEmpty()) {
+                    if (listThreads.isEmpty() && hiddenThreads.isEmpty() && deletedThreads.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
@@ -1551,6 +1597,45 @@ fun MainThreadsScreen(
                                 onDelete = { onThreadDelete(thread) }
                             )
                         }
+                        if (listThreads.isEmpty() && page == 0) {
+                            item(key = "inbox_zero") {
+                                Text(
+                                    "[ INBOX ZERO ]", fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+                                    color = TextSecondary, letterSpacing = 1.5.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp)
+                                )
+                            }
+                        }
+                        if (hiddenThreads.isNotEmpty() || deletedThreads.isNotEmpty()) {
+                            item(key = "hidden_header") {
+                                FoldHeader("Hidden", hiddenThreads.size, "older than 12 hours", hiddenOpen) { hiddenOpen = !hiddenOpen }
+                            }
+                            if (hiddenOpen) {
+                                items(hiddenThreads, key = { "h_${it.threadId}" }) { thread ->
+                                    ThreadListItem(
+                                        thread = thread,
+                                        onSelect = { onThreadSelect(thread) },
+                                        onArchive = { onArchiveToggle(thread) },
+                                        onDelete = { onThreadDelete(thread) }
+                                    )
+                                }
+                                if (deletedThreads.isNotEmpty()) {
+                                    item(key = "deleted_header") {
+                                        FoldHeader("Deleted", deletedThreads.size, "older than 7 days · gone for good at the next card cycle", deletedOpen) { deletedOpen = !deletedOpen }
+                                    }
+                                    if (deletedOpen) {
+                                        items(deletedThreads, key = { "d_${it.threadId}" }) { thread ->
+                                            ThreadListItem(
+                                                thread = thread,
+                                                onSelect = { onThreadSelect(thread) },
+                                                onArchive = { onArchiveToggle(thread) },
+                                                onDelete = { onThreadDelete(thread) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 }
@@ -1565,7 +1650,7 @@ fun MainThreadsScreen(
             )
         )
 
-        if (pagerState.currentPage != 2) {
+        if (pagerState.currentPage < 2) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -1583,6 +1668,24 @@ fun MainThreadsScreen(
                 )
             }
         }
+    }
+}
+
+/** Collapsible "Hidden · 4" / "Deleted · 9" header inside the inbox list. */
+@Composable
+private fun FoldHeader(title: String, count: Int, hint: String, open: Boolean, onToggle: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 24.dp, vertical = 14.dp)
+    ) {
+        Text(
+            "${if (open) "▾" else "▸"} $title · $count",
+            fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+            color = TextSecondary, letterSpacing = 1.sp
+        )
+        Text(hint, fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = TextSecondary.copy(alpha = 0.6f))
     }
 }
 

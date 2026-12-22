@@ -17,7 +17,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalFocusManager
+import kotlinx.coroutines.launch
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -79,16 +86,25 @@ fun QuickAddSheet(
     onSave: suspend (ExpenseDraft) -> Unit,
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
-    /** Visible SMS hints for a day (already filtered). */
-    hintsFor: (String) -> List<SmsHints.Hint> = { emptyList() },
     /** Open days from the last week, oldest first, for the catch-up row. */
     openDays: List<String> = emptyList(),
-    onDayShown: (String) -> Unit = {},
-    onDismissHint: (String) -> Unit = {},
     onCloseDay: ((String) -> Unit)? = null,
-    methodForSender: (String) -> Long? = { null }
+    /** Create a For option / category from the sheet; returns the new id so it can be selected. */
+    onAddFor: (suspend (name: String, personId: Long) -> Long)? = null,
+    onAddCategory: (suspend (name: String, kind: String) -> Long)? = null
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // Swiping down, tapping outside or Back with unsaved input asks first instead of losing it.
+    var askDiscard by remember { mutableStateOf(false) }
+    val dirtyRef = remember { mutableStateOf({ false }) }
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target ->
+            if (target == SheetValue.Hidden && dirtyRef.value()) { askDiscard = true; false } else true
+        }
+    )
+    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    var newItem by remember { mutableStateOf<NewItem?>(null) }
     val isEdit = existing != null
     val today = remember { FinanceDates.today() }
 
@@ -99,34 +115,28 @@ fun QuickAddSheet(
     }
     var forId by remember { mutableStateOf(existing?.forId) }
     var categoryId by remember { mutableStateOf(existing?.categoryId) }
+    val selfId = setup.people.firstOrNull { it.isSelf }?.id
+    var bearerId by remember {
+        mutableStateOf(existing?.let { e -> e.bearer(setup.forOptions.associate { it.id to it.personId }) } ?: selfId)
+    }
     var vehicleId by remember { mutableStateOf(existing?.vehicleId) }
     var tripKm by remember { mutableStateOf(existing?.tripKm?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
+    var odometer by remember { mutableStateOf(existing?.odometerKm?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "") }
     var note by remember { mutableStateOf(existing?.note ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
     var savedCount by remember { mutableStateOf(0) }
     var saving by remember { mutableStateOf(false) }
-    var hintKey by remember { mutableStateOf<String?>(null) }
-    var hintSender by remember { mutableStateOf<String?>(null) }
     var pendingSave by remember { mutableStateOf<Pair<ExpenseDraft, Boolean>?>(null) }
 
-    LaunchedEffect(day) { if (!isEdit) onDayShown(day) }
-    val hints = if (isEdit) emptyList() else hintsFor(day)
-
-    fun moveTo(newDay: String) {
-        if (newDay == day) return
-        day = newDay; hintKey = null; hintSender = null
-    }
-
-    fun useHint(h: SmsHints.Hint) {
-        amount = paiseToInput(h.amountPaise)
-        hintKey = h.key; hintSender = h.sender
-        methodForSender(h.sender)?.takeIf { id -> setup.methods.any { it.id == id } }?.let { methodId = it }
-        if (note.isBlank()) h.payee?.let { note = it }
-        error = null
-    }
+    fun moveTo(newDay: String) { day = newDay }
 
     val amountFocus = remember { FocusRequester() }
-    LaunchedEffect(savedCount) { runCatching { amountFocus.requestFocus() } }
+    // Focus the amount only after "Save & add another", not when the sheet opens: an
+    // instantly raised keyboard covers the chips, and dismissing it used to close the sheet.
+    LaunchedEffect(savedCount) { if (savedCount > 0) runCatching { amountFocus.requestFocus() } }
+    dirtyRef.value = {
+        !isEdit && (amount.isNotBlank() || note.isNotBlank() || forId != null || categoryId != null || tripKm.isNotBlank() || odometer.isNotBlank())
+    }
 
     val category = setup.categories.firstOrNull { it.id == categoryId }
     val usesVehicle = category?.kind == CategoryKind.FUEL || category?.kind == CategoryKind.VEHICLE_UPKEEP
@@ -143,7 +153,7 @@ fun QuickAddSheet(
     fun draft() = ExpenseDraft(
         id = existing?.id, amountText = amount, spentOn = day, methodId = methodId, forId = forId,
         categoryId = categoryId, vehicleId = if (usesVehicle) vehicleId else null,
-        tripKmText = if (isFuel) tripKm else "", note = note, hintKey = hintKey, hintSender = hintSender
+        tripKmText = if (isFuel) tripKm else "", odometerText = if (isFuel) odometer else "", note = note, bearerId = bearerId
     )
 
     fun submit(addAnother: Boolean) {
@@ -159,8 +169,7 @@ fun QuickAddSheet(
         saving = false
         pendingSave = null
         if (addAnother) {
-            amount = ""; note = ""; tripKm = ""; vehicleId = null; categoryId = null; forId = null
-            hintKey = null; hintSender = null
+            amount = ""; note = ""; tripKm = ""; odometer = ""; vehicleId = null; categoryId = null; forId = null; bearerId = selfId
             savedCount++
         } else {
             onDismiss()
@@ -184,6 +193,10 @@ fun QuickAddSheet(
                     modifier = Modifier.weight(1f)
                 )
                 if (savedCount > 0) FinHint("$savedCount saved")
+                PenPicker(
+                    setup.methods.firstOrNull { it.id == methodId }?.name ?: "Paid with",
+                    setup.methods, { it.name }, Modifier.padding(start = 12.dp)
+                ) { focusManager.clearFocus(); methodId = it.id; error = null }
             }
 
             // Day: ‹ Today ›, never into the future.
@@ -197,21 +210,7 @@ fun QuickAddSheet(
             val otherOpen = if (isEdit) emptyList() else openDays.filter { it != day }
             if (otherOpen.isNotEmpty()) {
                 Section("Still open") {
-                    ChipRow(otherOpen, { false }, { d ->
-                        val n = hintsFor(d).size
-                        FinanceDates.label(d, today) + if (n > 0) " · $n" else ""
-                    }) { moveTo(it) }
-                }
-            }
-
-            if (hints.isNotEmpty()) {
-                Section("Bank messages · tap to fill") {
-                    hints.forEach { h ->
-                        HintRow(h, selected = h.key == hintKey, onUse = { useHint(h) }, onDismiss = {
-                            if (hintKey == h.key) { hintKey = null; hintSender = null }
-                            onDismissHint(h.key)
-                        })
-                    }
+                    ChipRow(otherOpen, { false }, { d -> FinanceDates.label(d, today) }) { moveTo(it) }
                 }
             }
 
@@ -222,22 +221,26 @@ fun QuickAddSheet(
                 singleLine = true,
                 textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 22.sp, color = TextPrimary),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 modifier = Modifier.fillMaxWidth().focusRequester(amountFocus),
                 colors = finFieldColors()
             )
 
-            Section("Paid with") {
-                ChipRow(setup.methods, { it.id == methodId }, { it.name }) { methodId = it.id; error = null }
-            }
             Section("For") {
-                if (setup.forOptions.isEmpty()) FinHint("Add For options in Setup.")
-                ChipRow(setup.forOptions, { it.id == forId }, { it.name }, { Color(it.colorArgb) }) {
+                ChipRow(setup.forOptions, { it.id == forId }, { it.name }, { Color(it.colorArgb) },
+                    trailing = onAddFor?.let { { AddChip { newItem = NewItem.For } } }) {
+                    focusManager.clearFocus()
                     if (forId != it.id) vehicleId = null
                     forId = it.id; error = null
                 }
             }
+            Section("Borne by") {
+                ChipRow(setup.people, { it.id == bearerId }, { it.name }) { focusManager.clearFocus(); bearerId = it.id }
+            }
             Section("What") {
-                ChipRow(setup.categories, { it.id == categoryId }, { it.name }, { Color(it.colorArgb) }) {
+                ChipRow(setup.categories, { it.id == categoryId }, { it.name }, { Color(it.colorArgb) },
+                    trailing = onAddCategory?.let { { AddChip { newItem = NewItem.Category } } }) {
+                    focusManager.clearFocus()
                     categoryId = it.id; error = null
                 }
             }
@@ -249,6 +252,15 @@ fun QuickAddSheet(
                 }
             }
             if (isFuel) {
+                OutlinedTextField(
+                    value = odometer,
+                    onValueChange = { odometer = it.filter { c -> c.isDigit() || c == '.' } },
+                    label = { Text("Odometer km (optional)", fontFamily = FontFamily.Monospace) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = finFieldColors()
+                )
                 OutlinedTextField(
                     value = tripKm,
                     onValueChange = { tripKm = it.filter { c -> c.isDigit() || c == '.' } },
@@ -294,32 +306,78 @@ fun QuickAddSheet(
             Spacer(Modifier.height(8.dp))
         }
     }
-}
 
-@Composable
-private fun HintRow(h: SmsHints.Hint, selected: Boolean, onUse: () -> Unit, onDismiss: () -> Unit) {
-    val time = remember(h.receivedAt) {
-        java.time.Instant.ofEpochMilli(h.receivedAt).atZone(java.time.ZoneId.systemDefault()).toLocalTime()
-            .format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US))
-    }
-    val shape = RoundedCornerShape(12.dp)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, if (selected) AccentBlue else TextSecondary.copy(alpha = 0.3f), shape)
-            .clickable(onClick = onUse)
-            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp)
-    ) {
-        Column(Modifier.weight(1f)) {
-            FinBody(formatRupees(h.amountPaise))
-            FinHint(listOfNotNull(h.sender, time, h.payee).joinToString(" · "))
-        }
-        Text(
-            "✕", color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 16.sp,
-            modifier = Modifier.clickable(onClick = onDismiss).padding(horizontal = 14.dp, vertical = 6.dp)
+    if (askDiscard) {
+        AlertDialog(
+            onDismissRequest = { askDiscard = false },
+            containerColor = DarkSurface,
+            title = { Text("Discard this payment?", fontFamily = FontFamily.Monospace, color = TextPrimary, fontSize = 15.sp) },
+            confirmButton = {
+                TextButton(onClick = { askDiscard = false; onDismiss() }) { Text("Discard", color = AccentRed, fontFamily = FontFamily.Monospace) }
+            },
+            dismissButton = {
+                TextButton(onClick = { askDiscard = false }) { Text("Keep editing", color = AccentBlue, fontFamily = FontFamily.Monospace) }
+            }
         )
     }
+
+    newItem?.let { kind ->
+        NewItemDialog(kind, setup.people, onDismiss = { newItem = null }) { name, personId, catKind ->
+            newItem = null
+            scope.launch {
+                when (kind) {
+                    NewItem.For -> onAddFor?.invoke(name, personId)?.let { forId = it; vehicleId = null }
+                    NewItem.Category -> onAddCategory?.invoke(name, catKind)?.let { categoryId = it }
+                }
+                error = null
+            }
+        }
+    }
+}
+
+internal enum class NewItem { For, Category }
+
+@Composable
+private fun AddChip(onClick: () -> Unit) = FinChip("+ New", selected = false, onClick = onClick)
+
+/** Name plus whose it is (For) or what kind it is (category). */
+@Composable
+internal fun NewItemDialog(kind: NewItem, people: List<PersonEntity>, onDismiss: () -> Unit, onCreate: (String, Long, String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var personId by remember { mutableStateOf(people.firstOrNull { it.isSelf }?.id ?: people.firstOrNull()?.id ?: 0L) }
+    var catKind by remember { mutableStateOf(CategoryKind.NORMAL) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DarkSurface,
+        title = {
+            Text(if (kind == NewItem.For) "New \"For\" option" else "New category", fontFamily = FontFamily.Monospace, color = TextPrimary, fontSize = 15.sp)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it }, singleLine = true,
+                    label = { Text(if (kind == NewItem.For) "e.g. Me + Sister" else "e.g. Snacks", fontFamily = FontFamily.Monospace) },
+                    colors = finFieldColors()
+                )
+                if (kind == NewItem.For) {
+                    FinLabel("Whose (picks their vehicle)")
+                    ChipRow(people, { it.id == personId }, { it.name }) { personId = it.id }
+                } else {
+                    FinLabel("Kind")
+                    ChipRow(
+                        listOf(CategoryKind.NORMAL, CategoryKind.FUEL, CategoryKind.VEHICLE_UPKEEP), { it == catKind },
+                        { when (it) { CategoryKind.FUEL -> "Fuel"; CategoryKind.VEHICLE_UPKEEP -> "Vehicle upkeep"; else -> "Normal" } }
+                    ) { catKind = it }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = name.isNotBlank(), onClick = { onCreate(name.trim(), personId, catKind) }) {
+                Text("Add", color = AccentBlue, fontFamily = FontFamily.Monospace)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = TextSecondary, fontFamily = FontFamily.Monospace) } }
+    )
 }
 
 @Composable

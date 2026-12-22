@@ -1,5 +1,6 @@
 package com.example.finance
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -77,7 +78,17 @@ data class VehicleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val ownerPersonId: Long,
-    val archived: Boolean = false
+    val archived: Boolean = false,
+    /** Odometer in km, updated by every fuel fill that carries a reading (or typed on the Bike tab). */
+    val odometerKm: Double? = null,
+    /** `yyyy-MM-dd` of the last engine-oil change. */
+    val lastOilDate: String? = null,
+    val lastOilKm: Double? = null,
+    @ColumnInfo(defaultValue = "5000") val oilIntervalKm: Int = 5000,
+    /** Typed override of the next oil change; null means [lastOilKm] + [oilIntervalKm]. */
+    val nextOilKm: Double? = null,
+    /** `yyyy-MM-dd` the next general service is due. */
+    val serviceDueDate: String? = null
 )
 
 @Entity(
@@ -98,13 +109,20 @@ data class ExpenseEntity(
     val tripKm: Double? = null,
     val litres: Double? = null,
     val pricePerLitre: Double? = null,
+    /** Fuel only: the odometer reading typed at this refuel. */
+    val odometerKm: Double? = null,
     val note: String? = null,
     /** The bank-SMS hint this entry was created from, if any. Only used to hide that hint. */
     val hintKey: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    /** Who pays for it in the end, chosen independently of who it was for. */
+    val bearerId: Long? = null
 )
+
+/** Who bears this payment. Rows without one fall back to the person behind the For option. */
+fun ExpenseEntity.bearer(personByFor: Map<Long, Long>): Long? = bearerId ?: personByFor[forId]
 
 /** A day you have explicitly closed ("Nothing today" / "Done for today"). Open days get nudged. */
 @Entity(tableName = "day_status")
@@ -137,4 +155,42 @@ data class StatementEntity(
 data class HintDismissalEntity(
     @PrimaryKey val hintKey: String,
     val dismissedAt: Long = System.currentTimeMillis()
+)
+
+/** A debit read from a bank email, waiting to be told who it was for and what it bought. */
+@Entity(tableName = "bank_debits", indices = [Index("status"), Index("expenseId")])
+data class BankDebitEntity(
+    /** Graph's immutable message id, so a re-sync never adds the same email twice. */
+    @PrimaryKey val id: String,
+    /** Bank and last four digits, e.g. "SBI CC 3083". */
+    val source: String,
+    val amountPaise: Long,
+    val occurredAt: Long,
+    val spentOn: String,
+    val payee: String?,
+    val status: String = DebitStatus.NEW,
+    val expenseId: String? = null
+)
+
+object DebitStatus {
+    const val NEW = "NEW"
+    const val SORTED = "SORTED"
+    const val NOT_SPEND = "NOT_SPEND"
+}
+
+/** What was chosen for a merchant last time. Only ever a suggestion, except [notSpend]. */
+@Entity(tableName = "merchant_rules")
+data class MerchantRuleEntity(
+    @PrimaryKey val merchant: String,
+    val forId: Long? = null,
+    val categoryId: Long? = null,
+    val notSpend: Boolean = false,
+    val bearerId: Long? = null
+)
+
+/** Which "Paid with" entry a bank card or account is. */
+@Entity(tableName = "source_methods")
+data class SourceMethodEntity(
+    @PrimaryKey val source: String,
+    val methodId: Long
 )

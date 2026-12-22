@@ -10,4 +10,14 @@
             android:targetPackage="com.aosl7.smsminimal"
             android:targetClass="com.example.MainActivity" />
     </shortcut>
+    <shortcut
+        android:shortcutId="add_fuel"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_add_fuel">
+        <intent
+            android:action="com.example.ACTION_ADD_FUEL"
+            android:targetPackage="com.aosl7.smsminimal"
+            android:targetClass="com.example.bike.AddFuelActivity" />
+    </shortcut>
 </shortcuts>

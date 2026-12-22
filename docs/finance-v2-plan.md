@@ -34,7 +34,7 @@ The new model makes **you the source of truth**. The app's job is to make loggin
 | Concept | Meaning | Example (owner's setup) |
 |---|---|---|
 | **Person** | Someone who ultimately bears a cost. Exactly one is *self*. | Me (self), Dad |
-| **For** | Who or what a payment was for. Each maps to one Person, who bears the cost. | Me → Me · Me+Sister → Me · Home/Family → Dad · Dad's scooter → Dad |
+| **For** | Who or what a payment was for. Independent of who pays: each payment has its own **Borne by** person (default self). | Me → Me · Me+Sister → Me · Home/Family → Dad · Dad's scooter → Dad |
 | **Category** | What the money bought. A flat list. | Food out, Groceries, Fuel, Shopping, Health, Bills, Insurance, Vehicle upkeep, Personal care, Other |
 | **Payment method** | How it was paid: type `CREDIT` or `DEBIT`. A credit method has a statement day. | Credit card (statement day 18), Debit card |
 | **Vehicle** | Optional. Has an owner Person, and powers fuel stats. | Xtreme (Me), Yamaha (Dad) |

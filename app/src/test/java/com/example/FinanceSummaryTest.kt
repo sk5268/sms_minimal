@@ -51,6 +51,15 @@ class FinanceSummaryTest {
     }
 
     @Test
+    fun perPaymentBearerOverridesTheForOption() {
+        val paidByDad = e(700, "2026-11-02").copy(bearerId = 2)
+        val t = FinanceSummary.personTotals(listOf(paidByDad), nov, people, fors, methods)
+        assertEquals(70_000L, t.single { it.person.id == 2L }.totalPaise)
+        assertEquals(0L, t.single { it.person.id == 1L }.totalPaise)
+        assertEquals(listOf(paidByDad), FinanceSummary.apply(listOf(paidByDad), FinanceSummary.Filter(personId = 2), fors))
+    }
+
+    @Test
     fun categoryBarsLargestFirst() {
         val bars = FinanceSummary.categoryBars(ledger, nov, 2, fors, cats)
         assertEquals(listOf("Food" to 100_000L, "Petrol" to 30_000L), bars.map { it.first.name to it.second })

@@ -13,12 +13,15 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.ACTION_LOG_PAYMENT
+import com.example.ACTION_SORT_PAYMENTS
 import com.example.MainActivity
 import com.example.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -41,10 +44,10 @@ object DayPlanner {
             .filter { it == today || it !in daysWithEntries }
 
     /** Second line of the notification, or null when there is nothing to add. */
-    fun subtitle(hintsToday: Int, olderOpenDays: Int): String? = listOfNotNull(
-        when (hintsToday) { 0 -> null; 1 -> "1 bank message today"; else -> "$hintsToday bank messages today" },
+    fun subtitle(olderOpenDays: Int): String? =
         when (olderOpenDays) { 0 -> null; 1 -> "1 day pending"; else -> "$olderOpenDays days pending" }
-    ).joinToString(" · ").ifEmpty { null }
+
+    fun toSortTitle(count: Int) = if (count == 1) "1 payment to sort" else "$count payments to sort"
 }
 
 /**
@@ -63,6 +66,7 @@ object DailyNudge {
     private const val KEY_MINUTES = "minutes"
     private const val KEY_FIRST_DAY = "first_day"
     private const val KEY_LAST_SHOWN = "last_shown_day"
+    private const val SYNC_WAIT_MS = 6_000L
     private const val WINDOW_MS = 10 * 60 * 1000L
     const val DEFAULT_MINUTES = 21 * 60
 
@@ -103,7 +107,10 @@ object DailyNudge {
         alarm.setWindow(AlarmManager.RTC_WAKEUP, at, WINDOW_MS, pi)
     }
 
-    /** Builds and posts the reminder unless today is closed or it was already shown today. */
+    /**
+     * The daily reminder, shown at most once a day. With Outlook connected it speaks up only when
+     * debits are waiting or sign-in has lapsed; without it, until today is closed.
+     */
     suspend fun fire(context: Context) {
         val app = context.applicationContext
         val today = FinanceDates.today()
@@ -111,23 +118,40 @@ object DailyNudge {
         if (!isEnabled(app) || p.getString(KEY_LAST_SHOWN, null) == today) return
         val repo = FinanceRepository.getInstance(app)
         repo.init()
-        val open = repo.openDays(today, firstDay(app))
-        if (today !in open) return
-        val hintsToday = repo.visibleHints(listOf(today))[today].orEmpty().size
-        post(app, oldest = open.first(), subtitle = DayPlanner.subtitle(hintsToday, open.size - 1))
+        if (OutlookSync.isConnected(app)) {
+            // A broadcast has about 10 s; a slow sync carries on without holding up the reminder.
+            val sync = CoroutineScope(Dispatchers.IO).async { OutlookSync.sync(app) }
+            withTimeoutOrNull(SYNC_WAIT_MS) { sync.await() }
+            val waiting = repo.pendingCount()
+            when {
+                OutlookSync.needsSignIn(app) -> post(app, "Outlook sign-in needed", "New payments are not coming in", sort = true)
+                waiting > 0 -> postToSort(app, waiting)
+                else -> return
+            }
+        } else {
+            val open = repo.openDays(today, firstDay(app))
+            if (today !in open) return
+            post(app, "Log today's payments", DayPlanner.subtitle(open.size - 1), sort = false, oldest = open.first())
+        }
         p.edit().putString(KEY_LAST_SHOWN, today).apply()
     }
 
-    private fun post(context: Context, oldest: String, subtitle: String?) {
+    fun postToSort(context: Context, count: Int) {
+        if (isEnabled(context)) post(context, DayPlanner.toSortTitle(count), null, sort = true)
+    }
+
+    private fun post(context: Context, title: String, subtitle: String?, sort: Boolean, oldest: String? = null) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Daily payment reminder", NotificationManager.IMPORTANCE_DEFAULT)
                 .apply { description = "One reminder a day to log what you paid" }
         )
-        val log = PendingIntent.getActivity(
-            context, 1,
-            Intent(context, MainActivity::class.java).setAction(ACTION_LOG_PAYMENT).putExtra(EXTRA_DAY, oldest)
+        val open = PendingIntent.getActivity(
+            context, if (sort) 3 else 1,
+            Intent(context, MainActivity::class.java)
+                .setAction(if (sort) ACTION_SORT_PAYMENTS else ACTION_LOG_PAYMENT)
+                .apply { oldest?.let { putExtra(EXTRA_DAY, it) } }
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -137,11 +161,11 @@ object DailyNudge {
         )
         val n = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("Log today's payments")
+            .setContentTitle(title)
             .apply { subtitle?.let { setContentText(it) } }
-            .setContentIntent(log)
-            .addAction(0, "Log", log)
-            .addAction(0, "Nothing today", nothing)
+            .setContentIntent(open)
+            .addAction(0, if (sort) "Sort" else "Log", open)
+            .apply { if (!sort) addAction(0, "Nothing today", nothing) }
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .build()
@@ -167,6 +191,7 @@ class DailyNudgeReceiver : BroadcastReceiver() {
                     }
                 }
             } finally {
+                com.example.InboxLifecycle.purgeIfNewCycle(app)
                 // Every path (fire, boot, clock/zone change, app update) re-arms the next reminder.
                 DailyNudge.schedule(app)
                 pending.finish()
