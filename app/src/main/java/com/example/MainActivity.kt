@@ -1311,26 +1311,30 @@ fun MainThreadsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 // High-End Segmented Tab Slider - Soft Obsidian bar
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .background(Color(0xFF161821), RoundedCornerShape(24.dp))
                         .padding(4.dp)
                 ) {
-                    // Sliding background indicator following pager offset
+                    // Sliding background indicator following pager offset. Each tab is an equal share of the
+                    // row minus the gaps, so the indicator is sized and stepped from the same numbers.
+                    val tabCount = 5
+                    val gap = 4.dp
+                    val tabWidth = (maxWidth - gap * (tabCount - 1)) / tabCount
                     val fraction = pagerState.currentPage + pagerState.currentPageOffsetFraction
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.25f)
+                            .width(tabWidth)
                             .height(38.dp)
                             .align(Alignment.CenterStart)
                             .graphicsLayer {
-                                translationX = fraction * size.width
+                                translationX = fraction * (tabWidth + gap).toPx()
                             }
                             .background(Color(0xFF232630), RoundedCornerShape(20.dp))
                             .border(
@@ -1342,7 +1346,7 @@ fun MainThreadsScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(gap)
                     ) {
                         listOf("INBOX", "ARCHIVE", "FINANCE", "CARDS", "BIKE").forEachIndexed { index, tab ->
                             val selected = (pagerState.targetPage == index)
@@ -1379,17 +1383,19 @@ fun MainThreadsScreen(
                                     }
                                     Text(
                                         text = text,
-                                        fontSize = 10.sp,
+                                        fontSize = 9.sp,
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                         color = if (selected) PureWhite else TextSecondary,
-                                        letterSpacing = 1.sp
+                                        letterSpacing = 0.3.sp,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                     if (tab == "INBOX" && threads.any { !it.isArchived && it.unreadCount > 0 }) {
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
                                         Box(
                                             modifier = Modifier
-                                                .size(5.dp)
+                                                .size(4.dp)
                                                 .background(AccentGreen, RoundedCornerShape(50))
                                         )
                                     }
@@ -1402,7 +1408,7 @@ fun MainThreadsScreen(
                 // 3-Dot Menu
                 var expanded by remember { mutableStateOf(false) }
                 Box {
-                    IconButton(onClick = { expanded = true }) {
+                    IconButton(onClick = { expanded = true }, modifier = Modifier.size(36.dp)) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
                             contentDescription = "Menu",
