@@ -22,6 +22,9 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    // Filament ships native libraries per ABI; every supported phone (minSdk 31) is 64-bit ARM.
+    ndk { abiFilters += "arm64-v8a" }
   }
 
   signingConfigs {
@@ -93,6 +96,11 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   // implementation(libs.coil.compose)
+
+  // Live 3D bike on the Bike tab (Filament renderer + glTF loader + HDR environment helpers).
+  implementation(libs.filament.android)
+  implementation(libs.filament.gltfio)
+  implementation(libs.filament.utils)
 
   // implementation(libs.firebase.ai)
   implementation(platform(libs.firebase.bom))

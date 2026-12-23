@@ -113,9 +113,10 @@ fun BikeScreen() {
     }
     val oil = Bike.oilStatus(vehicle)
 
+    val scroll = rememberScrollState()
     Box(Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 6.dp, bottom = 110.dp),
+            modifier = Modifier.fillMaxSize().verticalScroll(scroll).padding(top = 6.dp, bottom = 110.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (active.size > 1) {
@@ -138,7 +139,7 @@ fun BikeScreen() {
                 }
             }
 
-            if (BikeModel.appliesTo(vehicle, active.size)) BikeTurntable(Modifier.padding(horizontal = 4.dp))
+            if (BikeModel.appliesTo(vehicle, active.size)) BikeTurntable(Modifier.padding(horizontal = 4.dp), scrollPx = { scroll.value })
 
             FinCard(Modifier.padding(horizontal = 16.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
