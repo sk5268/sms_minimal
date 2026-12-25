@@ -227,9 +227,6 @@ fun FinanceScreen() {
             item(key = "trend") {
                 Trend(FinanceSummary.trend(expenses, minOf(thisMonth, month.plusMonths(5)), forOptions), people, ::colorOf, month) { month = it }
             }
-            FinanceSummary.fuel(expenses, vehicles, categories, month).forEach { (v, stats) ->
-                item(key = "fuel_${v.id}") { FuelCard(v, stats) }
-            }
             item(key = "filters") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
                     FinLabel("Entries · ${formatRupees(shown.sumOf { it.amountPaise })}")

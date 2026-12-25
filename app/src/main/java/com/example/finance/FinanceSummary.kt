@@ -77,20 +77,6 @@ object FinanceSummary {
         }
     }
 
-    /** Fuel stats per vehicle from the in-memory ledger. */
-    fun fuel(
-        expenses: List<ExpenseEntity>, vehicles: List<VehicleEntity>, categories: List<CategoryEntity>, month: YearMonth
-    ): List<Pair<VehicleEntity, Fuel.Stats>> {
-        val fuelIds = categories.filter { it.kind == CategoryKind.FUEL }.map { it.id }.toSet()
-        val start = FinanceDates.startOfDay(month.atDay(1).toString())
-        val end = FinanceDates.startOfDay(month.plusMonths(1).atDay(1).toString())
-        return vehicles.mapNotNull { v ->
-            val fills = expenses.filter { it.deletedAt == null && it.vehicleId == v.id && it.categoryId in fuelIds }
-                .map { Fuel.Fill(FinanceDates.startOfDay(it.spentOn) + (it.createdAt % 86_400_000L), it.amountPaise, it.litres, it.tripKm) }
-            if (fills.isEmpty() && v.archived) null else v to Fuel.stats(fills, start, end)
-        }
-    }
-
     data class Filter(val personId: Long? = null, val methodId: Long? = null, val categoryId: Long? = null) {
         val active get() = personId != null || methodId != null || categoryId != null
     }

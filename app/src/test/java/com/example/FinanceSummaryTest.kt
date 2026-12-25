@@ -10,7 +10,6 @@ import com.example.finance.ForOptionEntity
 import com.example.finance.MethodType
 import com.example.finance.PaymentMethodEntity
 import com.example.finance.PersonEntity
-import com.example.finance.VehicleEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -90,12 +89,7 @@ class FinanceSummaryTest {
     }
 
     @Test
-    fun fuelPerVehicleAndFilters() {
-        val fuel = FinanceSummary.fuel(ledger, listOf(VehicleEntity(9, "Scooter", 2), VehicleEntity(8, "Bike", 1)), cats, nov)
-        assertEquals(1, fuel[0].second.fills)
-        assertEquals(30_000L, fuel[0].second.monthSpendPaise)
-        assertEquals(0, fuel[1].second.fills)
-
+    fun filters() {
         val dadDebit = FinanceSummary.apply(ledger, FinanceSummary.Filter(personId = 2, methodId = 2), fors)
         assertEquals(listOf(30_000L), dadDebit.map { it.amountPaise })
         assertTrue(FinanceSummary.Filter(categoryId = 1).active)

@@ -196,31 +196,6 @@ internal fun Trend(stacks: List<FinanceSummary.MonthStack>, people: List<PersonE
     }
 }
 
-@Composable
-internal fun FuelCard(vehicle: VehicleEntity, stats: Fuel.Stats) {
-    FinCard {
-        FinLabel("Fuel · ${vehicle.name}")
-        if (stats.fills == 0) {
-            FinHint("No fills logged.")
-            return@FinCard
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Stat("this month", formatRupees(stats.monthSpendPaise))
-            Stat("km/L", stats.avgKmpl?.let { "%.1f".format(Locale.US, it) } ?: "–")
-            Stat("days/fill", stats.avgDaysBetweenFills?.let { "%.1f".format(Locale.US, it) } ?: "–")
-            Stat("fills", stats.fills.toString())
-        }
-    }
-}
-
-@Composable
-private fun Stat(label: String, value: String) {
-    Column {
-        Text(value, color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 15.sp)
-        FinHint(label)
-    }
-}
-
 /** Person / method / category filter chips for the entries list. */
 @Composable
 internal fun EntryFilters(
