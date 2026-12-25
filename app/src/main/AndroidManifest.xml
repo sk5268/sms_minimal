@@ -84,15 +84,15 @@
             android:windowSoftInputMode="stateVisible|adjustResize" />
 
         <receiver
-            android:name=".bike.BikeStripWidget"
+            android:name=".bike.BikeIconWidget"
             android:exported="true"
-            android:label="@string/widget_strip_label">
+            android:label="@string/widget_icon_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/bike_strip_info" />
+                android:resource="@xml/bike_icon_info" />
         </receiver>
 
         <receiver

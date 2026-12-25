@@ -46,7 +46,8 @@
         android:progress="0"
         android:progressDrawable="@drawable/bike_widget_progress" />
 
-    <View
+    <!-- Spacer. RemoteViews cannot inflate a plain View or Space. -->
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1" />

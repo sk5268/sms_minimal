@@ -2,8 +2,8 @@
     <string name="app_name">SMS Pro</string>
     <string name="shortcut_log_payment">Log payment</string>
     <string name="shortcut_add_fuel">Add fuel</string>
-    <string name="widget_strip_label">Add fuel (strip)</string>
-    <string name="widget_strip_description">Add fuel in two taps and see when the oil change is due.</string>
+    <string name="widget_icon_label">Add fuel</string>
+    <string name="widget_icon_description">A one-tap Add fuel icon.</string>
     <string name="widget_tile_label">Add fuel (tile)</string>
     <string name="widget_tile_description">A one-tap Add fuel button with the oil-change gauge.</string>
 </resources>

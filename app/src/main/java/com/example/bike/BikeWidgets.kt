@@ -21,9 +21,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-/** The two "Add fuel" home-screen widgets. Plain buttons: a tap opens [AddFuelActivity]. */
-class BikeStripWidget : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = BikeWidgets.refresh(context)
+/** The two "Add fuel" home-screen widgets. A tap on the button opens [AddFuelActivity]. */
+
+/** One cell, drawn like an app icon. Shows no vehicle data, so it never needs a refresh. */
+class BikeIconWidget : AppWidgetProvider() {
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) =
+        manager.updateAppWidget(ids, BikeWidgets.icon(context))
 }
 
 class BikeTileWidget : AppWidgetProvider() {
@@ -37,18 +40,16 @@ object BikeWidgets {
     fun refresh(context: Context) {
         val app = context.applicationContext
         val manager = AppWidgetManager.getInstance(app)
-        val strips = manager.getAppWidgetIds(ComponentName(app, BikeStripWidget::class.java))
         val tiles = manager.getAppWidgetIds(ComponentName(app, BikeTileWidget::class.java))
-        if (strips.isEmpty() && tiles.isEmpty()) return
+        if (tiles.isEmpty()) return
         scope.launch {
             val vehicle = runCatching { FinanceRepository.getInstance(app).getVehicles().firstOrNull { !it.archived } }.getOrNull()
             val summary = Summary.of(vehicle)
-            if (strips.isNotEmpty()) manager.updateAppWidget(strips, strip(app, summary))
-            if (tiles.isNotEmpty()) manager.updateAppWidget(tiles, tile(app, summary))
+            manager.updateAppWidget(tiles, tile(app, summary))
         }
     }
 
-    /** What both widgets show, already worded. Pure so it is unit-tested. */
+    /** What the tile widget shows, already worded. Pure so it is unit-tested. */
     data class Summary(
         val title: String,
         val oilLine: String,
@@ -93,12 +94,8 @@ object BikeWidgets {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 
-    internal fun strip(context: Context, s: Summary) = RemoteViews(context.packageName, R.layout.bike_widget_strip).apply {
-        setTextViewText(R.id.bike_title, s.title)
-        setTextViewText(R.id.bike_sub, s.oilLine)
-        setTextColor(R.id.bike_sub, if (s.level == Bike.Level.OK) Color.parseColor("#8A8A93") else levelColor(s.level))
+    internal fun icon(context: Context) = RemoteViews(context.packageName, R.layout.bike_widget_icon).apply {
         setOnClickPendingIntent(R.id.bike_add_fuel, addFuelIntent(context))
-        setOnClickPendingIntent(R.id.bike_root, openBikeIntent(context))
     }
 
     internal fun tile(context: Context, s: Summary) = RemoteViews(context.packageName, R.layout.bike_widget_tile).apply {
