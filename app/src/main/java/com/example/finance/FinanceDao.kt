@@ -148,6 +148,13 @@ interface FinanceDao {
     @Query("SELECT expenseId FROM bank_debits WHERE status = 'SORTED' AND expenseId IS NOT NULL")
     suspend fun linkedExpenseIds(): List<String>
 
+    /** Only these emails may be moved out of the inbox: sorted into a payment, and not moved before. */
+    @Query("SELECT id FROM bank_debits WHERE status = 'SORTED' AND expenseId IS NOT NULL AND mailTrashed = 0")
+    suspend fun sortedMailIds(): List<String>
+
+    @Query("UPDATE bank_debits SET mailTrashed = 1 WHERE id = :id")
+    suspend fun markMailTrashed(id: String)
+
     /** A deleted payment's debit goes back in the queue; it keeps the link so Undo can restore both. */
     @Query("UPDATE bank_debits SET status = 'NEW' WHERE expenseId = :expenseId AND status = 'SORTED'")
     suspend fun requeueDebit(expenseId: String)

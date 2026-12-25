@@ -126,7 +126,10 @@ class FinanceRepository private constructor(private val context: Context) {
         if (draft.id == null) {
             val amount = ExpenseDraft.parsePaise(draft.amountText)
             dao.pendingDebits().lastOrNull { it.amountPaise == amount && it.spentOn == draft.spentOn }
-                ?.let { dao.updateDebit(it.copy(status = DebitStatus.SORTED, expenseId = id)) }
+                ?.let {
+                    dao.updateDebit(it.copy(status = DebitStatus.SORTED, expenseId = id))
+                    OutlookSync.syncSoon(context)
+                }
         }
         id
     }
@@ -187,6 +190,9 @@ class FinanceRepository private constructor(private val context: Context) {
     suspend fun pendingCount(): Int = io { dao.pendingDebits().size }
     suspend fun knownDebitIds(): Set<String> = io { dao.debitIds().toSet() }
 
+    suspend fun sortedMailIds(): List<String> = io { dao.sortedMailIds() }
+    suspend fun markMailTrashed(id: String) = io { dao.markMailTrashed(id) }
+
     suspend fun addDebits(incoming: List<BankDebitEntity>) = io {
         if (incoming.isEmpty()) return@io
         val known = dao.debitIds().toSet()
@@ -213,6 +219,7 @@ class FinanceRepository private constructor(private val context: Context) {
             DebitQueue.merchantKey(debit.payee)?.let {
                 dao.upsertMerchantRule(MerchantRuleEntity(it, draft.forId, draft.categoryId, bearerId = draft.bearerId))
             }
+            OutlookSync.syncSoon(context)
             id
         }
     }

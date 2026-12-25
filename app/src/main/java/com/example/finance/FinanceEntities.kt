@@ -169,7 +169,9 @@ data class BankDebitEntity(
     val spentOn: String,
     val payee: String?,
     val status: String = DebitStatus.NEW,
-    val expenseId: String? = null
+    val expenseId: String? = null,
+    /** The email has been put in Deleted Items. Never moved twice, so restoring it by hand sticks. */
+    @ColumnInfo(defaultValue = "0") val mailTrashed: Boolean = false
 )
 
 object DebitStatus {

@@ -8,7 +8,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
- * Finance v2 lives in a new file, `finance_v2.db`. Version 2 adds the bank-debit queue, 3 the per-payment bearer, 4 the Bike tab (odometer and service dates).
+ * Finance v2 lives in a new file, `finance_v2.db`. Version 2 adds the bank-debit queue, 3 the per-payment bearer, 4 the Bike tab (odometer and service dates),
+ * 5 remembering which debit emails were moved to Deleted Items.
  *
  * The v1 ledger (`finance.db`, auto-parsed from bank SMS) is deliberately not migrated:
  * the owner chose a fresh start, so the old file is deleted the first time v2 opens.
@@ -28,7 +29,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MerchantRuleEntity::class,
         SourceMethodEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -79,6 +80,12 @@ abstract class FinanceDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `bank_debits` ADD COLUMN `mailTrashed` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var instance: FinanceDatabase? = null
 
@@ -90,7 +97,7 @@ abstract class FinanceDatabase : RoomDatabase() {
                         appContext.deleteDatabase(LEGACY_NAME)
                     }
                     Room.databaseBuilder(appContext, FinanceDatabase::class.java, NAME)
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                         .build()
                         .also { instance = it }
                 }

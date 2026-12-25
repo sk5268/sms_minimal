@@ -46,7 +46,12 @@ fun OutlookSection() {
         val error = OutlookSync.lastError(context)
         val last = OutlookSync.lastSync(context)
         when {
-            !connected -> "Not connected. Bank debit emails fill in your payments once you sign in."
+            !connected -> "Not connected. Bank debit emails fill in your payments once you sign in. " +
+                "Sorted ones are moved to Deleted Items."
+            error == null && OutlookSync.moveNeedsSignIn(context) ->
+                "Sign in again to let sorted debit emails move to Deleted Items."
+            error == null && OutlookSync.moveError(context) != null ->
+                "Synced, but sorted emails were not moved: ${OutlookSync.moveError(context)}"
             error != null -> "Last sync failed: $error"
             last == 0L -> "Connected, not synced yet."
             else -> "Synced ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(last))} · " +
@@ -80,7 +85,7 @@ fun OutlookSection() {
         FinLabel("Outlook alerts")
         FinHint(if (busy) "Working…" else signInError ?: status)
         Row {
-            if (!connected || OutlookSync.needsSignIn(context)) {
+            if (!connected || OutlookSync.needsSignIn(context) || OutlookSync.moveNeedsSignIn(context)) {
                 TextButton(enabled = !busy, onClick = { connect() }) {
                     Text(if (connected) "Sign in again" else "Connect", color = AccentBlue, fontFamily = FontFamily.Monospace)
                 }

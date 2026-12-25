@@ -58,7 +58,10 @@ class FinanceMigrationTest {
         }
 
         val upgraded = Room.databaseBuilder(context, FinanceDatabase::class.java, name)
-            .addMigrations(FinanceDatabase.MIGRATION_1_2, FinanceDatabase.MIGRATION_2_3, FinanceDatabase.MIGRATION_3_4)
+            .addMigrations(
+                FinanceDatabase.MIGRATION_1_2, FinanceDatabase.MIGRATION_2_3, FinanceDatabase.MIGRATION_3_4,
+                FinanceDatabase.MIGRATION_4_5
+            )
             .build()
         val dao = upgraded.financeDao()
         assertEquals(4200L, dao.getExpense("old")?.amountPaise)
@@ -71,6 +74,8 @@ class FinanceMigrationTest {
         assertEquals(5000, bike.oilIntervalKm)
         assertEquals(null, bike.odometerKm)
         assertEquals(null, dao.getExpense("old")?.odometerKm)
+        // Version 5: a debit already on the phone starts as not moved.
+        assertEquals(false, dao.getDebit("m1")?.mailTrashed)
         upgraded.close()
     }
 }

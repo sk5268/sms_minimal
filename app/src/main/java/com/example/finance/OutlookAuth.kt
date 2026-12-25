@@ -19,7 +19,9 @@ import kotlin.coroutines.resumeWithException
 
 /** Microsoft sign-in through MSAL. Tokens live in MSAL's own encrypted cache. */
 object OutlookAuth {
-    private val scopes = listOf("Mail.Read")
+    private val readScopes = listOf("Mail.Read")
+    /** Needed only to move sorted debit emails to Deleted Items. */
+    private val moveScopes = listOf("Mail.ReadWrite")
 
     class SignInNeeded : Exception("Sign in to Outlook again")
 
@@ -32,14 +34,17 @@ object OutlookAuth {
         client ?: PublicClientApplication.createSingleAccountPublicClientApplication(context.applicationContext, R.raw.msal_config)
             .also { client = it }
 
-    /** Blocking; call off the main thread. */
-    fun accessToken(context: Context): String {
+    /**
+     * Blocking; call off the main thread. [toMove] asks for write access, which a sign-in made
+     * before moving existed does not have; reading keeps working until the owner signs in again.
+     */
+    fun accessToken(context: Context, toMove: Boolean = false): String {
         val app = client(context)
         val account = app.currentAccount.currentAccount ?: throw SignInNeeded()
         val params = AcquireTokenSilentParameters.Builder()
             .forAccount(account)
             .fromAuthority(account.authority)
-            .withScopes(scopes)
+            .withScopes(if (toMove) moveScopes else readScopes)
             .build()
         return try {
             app.acquireTokenSilent(params).accessToken
@@ -59,7 +64,7 @@ object OutlookAuth {
                 override fun onError(exception: MsalException) = cont.resumeWithException(exception)
                 override fun onCancel() = cont.resume(false)
             }
-            app.signIn(SignInParameters.builder().withActivity(activity).withScopes(scopes).withCallback(callback).build())
+            app.signIn(SignInParameters.builder().withActivity(activity).withScopes(moveScopes).withCallback(callback).build())
         }
     }
 
